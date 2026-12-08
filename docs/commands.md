@@ -21,6 +21,7 @@ export BOOTSTRAP_STACK=realtime-dynamic-pricing-bootstrap
 - [Budgets](#budgets)
 - [SSM Parameter Store](#ssm-parameter-store)
 - [DynamoDB](#dynamodb)
+- [Spring Boot API](#spring-boot-api)
 - [Script checks](#script-checks)
 
 ## Account
@@ -155,6 +156,55 @@ Useful later to test the low-stock pricing rule.
 ```bash
 ./scripts/seed-products.sh "$ENV"
 ```
+
+## Spring Boot API
+
+All commands run from `api/`.
+
+### Build and run the tests
+
+```bash
+./mvnw verify
+```
+
+Compiles, runs unit tests and builds `target/dynamic-pricing-api-<version>.jar`.
+
+### Run locally against np
+
+```bash
+./mvnw spring-boot:run
+```
+
+Uses your local AWS credentials (the same as the AWS CLI) and reads
+`realtime-dynamic-pricing-np-products`. The startup log shows what it targets:
+
+```
+Version: 0.1.0-SNAPSHOT | Environment: np | Products table: realtime-dynamic-pricing-np-products | region: eu-west-2
+```
+
+### Override configuration with environment variables
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `APP_ENVIRONMENT` | `np` | Environment code; also selects the table name |
+| `AWS_REGION` | `eu-west-2` | Region of the tables |
+| `PRODUCTS_TABLE_NAME` | `realtime-dynamic-pricing-<env>-products` | Explicit table name |
+
+```bash
+APP_ENVIRONMENT=pr ./mvnw spring-boot:run
+```
+
+### Call the endpoints
+
+```bash
+curl -s localhost:8080/products | jq length                 # 30
+curl -s localhost:8080/products/p-001 | jq                  # one product
+curl -s -i localhost:8080/products/p-999                    # 404, application/problem+json
+curl -s localhost:8080/actuator/health                      # {"status":"UP",...}
+```
+
+The same requests are in `api/http/products.http` for the IntelliJ HTTP client
+(environment `local`).
 
 ## Script checks
 
