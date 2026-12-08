@@ -80,9 +80,21 @@ scripts/        Deploy, destroy and helper scripts (bash 3.2 compatible)
 docs/           Build plan, deployment guide, command reference, ADRs
 ```
 
+## Quick start
+
+```bash
+export BUDGET_ALERT_EMAIL=you@example.com   # monthly cost alert, kept out of the repository
+./scripts/deploy.sh np                      # plan, approve with "yes", apply
+./scripts/destroy.sh np                     # remove the environment when you stop working
+```
+
+Details in [docs/deployment.md](docs/deployment.md).
+
 ## Documentation
 
 - [docs/plan.md](docs/plan.md): step-by-step build plan
+- [docs/deployment.md](docs/deployment.md): environments, deploy, destroy, costs
+- [docs/commands.md](docs/commands.md): command reference
 - [docs/adr/](docs/adr/): architecture decision records
 
 ## Origins

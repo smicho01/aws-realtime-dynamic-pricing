@@ -1,0 +1,30 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Realtime Dynamic Pricing - one stack per environment. Grows step by step; see docs/plan.md.
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: realtime-dynamic-pricing
+  Environment:
+    Type: String
+    AllowedPattern: "^[a-z]{2,4}$"
+    ConstraintDescription: Short lowercase environment code, for example np or pr.
+    Description: Environment code used in every resource name, for example np (non-prod) or pr (prod).
+
+Resources:
+
+  # Placeholder: a stack needs at least one resource. It also records which environment
+  # this is, so the API can later verify it talks to the stack it expects. Free of charge.
+  EnvironmentMarker:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub /${ProjectName}/${Environment}/environment
+      Type: String
+      Value: !Ref Environment
+      Description: !Sub Marker of the ${ProjectName} ${Environment} environment stack.
+
+Outputs:
+  Environment:
+    Value: !Ref Environment
+  EnvironmentMarkerParameter:
+    Value: !Ref EnvironmentMarker
