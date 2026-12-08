@@ -1,0 +1,436 @@
+# Build Plan: Demand-Based Dynamic Pricing
+
+A step-by-step plan for building the demand-based dynamic pricing shop. Every step is small,
+ends with something you can deploy or run, and is verified before the next one starts.
+
+Reference project: [kinesis-orders-pipeline](https://github.com/smicho01/kinesis-orders-pipeline)
+(tag `v1.0`), called "the reference" below.
+
+## Contents
+
+- [How to use this plan](#how-to-use-this-plan)
+- [Decisions to make before coding](#decisions-to-make-before-coding)
+- [Target architecture v1](#target-architecture-v1)
+- [Phase A: Foundations](#phase-a-foundations) (steps 1 to 4)
+- [Phase B: Catalogue and API](#phase-b-catalogue-and-api) (steps 5 to 7)
+- [Phase C: Events and demand](#phase-c-events-and-demand) (steps 8 to 10)
+- [Phase D: Pricing](#phase-d-pricing) (steps 11 to 13)
+- [Phase E: Traffic and analytics](#phase-e-traffic-and-analytics) (steps 14 to 16)
+- [Phase F: Quality and story](#phase-f-quality-and-story) (steps 17 to 19)
+- [Later upgrades (optional)](#later-upgrades-optional)
+- [Costs and cleanup](#costs-and-cleanup)
+
+## How to use this plan
+
+- One step at a time. Each step lists its goal, what to reuse from the reference,
+  the AWS resources it adds and how to verify it.
+- After each step: run the verification, paste the output, confirm, then update
+  `README.md`, `docs/commands.md` and `docs/deployment.md`.
+- Deploy to `np` only. `pr` is created once at the end (step 19) to prove the protected flow.
+- Run `./scripts/destroy.sh np` at the end of a working session if you will not continue
+  for a few days (see [Costs and cleanup](#costs-and-cleanup)).
+
+## Decisions to make before coding
+
+Each decision becomes a short ADR in `docs/adr/`. Recommendations are given, the final
+call is yours.
+
+| # | Decision | Recommendation | Why |
+|---|---|---|---|
+| 1 | Repository name | `realtime-dynamic-pricing` | Matches the project name, says what it does. |
+| 2 | Kinesis partition key | `productId` | All events of one product land in one shard, in order. Counters per product need no cross-shard merging. A viral product makes a hot shard, which is exactly the trade-off worth documenting. |
+| 3 | Lambda language | Java 21 with SnapStart for the counters and pricing Lambdas | Pricing rules are the core domain; writing them in Java with JUnit plays to your strengths. SnapStart removes most of the cold start. The reference used Python, which is simpler to package; that is the honest alternative. |
+| 4 | One Lambda or two | Two: a stream Lambda that only counts demand, and a scheduled Lambda that sets prices | See the note below. |
+| 5 | Infrastructure as code | CloudFormation, like the reference | The scripts, change set plan and environment map already work. Switching to CDK or Terraform is a separate learning project. |
+| 6 | API hosting | EC2 + SSM, copied from the reference | Already solved. Fargate or Lambda behind API Gateway is a later upgrade. |
+
+**Why prices are set by a scheduled Lambda, not the stream Lambda.** The brief says prices
+return to the base price when interest falls. When interest falls, there are no events, and a
+stream-triggered Lambda is never invoked, so the price would stay high forever. A pricing job
+that runs every minute sees every product, including quiet ones. It also removes a feedback
+loop: the stream Lambda would otherwise read its own `price_changed` events. With a 10 minute
+cooldown, a one-minute schedule loses nothing.
+
+## Target architecture v1
+
+```
+traffic generator (Python) --HTTP--> API (Spring Boot on EC2)
+                                       |  GET  /products, /products/{id}, /products/trending
+                                       |  POST /events (view / cart / order)
+                                       v
+                       Kinesis Data Stream (partition key: productId)
+                  +--------------------+---------------------+
+                  v                                          v
+   Lambda demand-counter                        Firehose -> S3 (Hive partitions)
+   (idempotent, DLQ on failure)                    -> Glue table -> Athena
+                  |                                          ^
+                  v                                          |
+   DynamoDB demand (productId, minute bucket, TTL)          |
+                  ^                                          |
+                  | reads last 15 minutes                    |
+   Lambda pricing (every minute, scheduled) ----------------+  price_changed events
+                  |                                             written to the stream
+                  v
+   DynamoDB products (basePrice, currentPrice, stock, demandScore, priceUpdatedAt, version)
+```
+
+DynamoDB `products` is the system of record for products and prices.
+
+---
+
+## Phase A: Foundations
+
+### Step 1. Repository, structure and business story
+
+**Goal:** an empty but well-organised repository that explains what will be built.
+
+**Reuse:** layout of the reference (`api/`, `infra/`, `scripts/`, `docs/`), `.gitignore`,
+the README section order, the Roadmap idea (here it becomes this plan).
+
+**Create:**
+- Repository `realtime-dynamic-pricing` (private until the first working end to end flow).
+- Folders: `api/`, `lambdas/`, `infra/`, `scripts/lib/`, `traffic/`, `docs/adr/`.
+- `README.md`: business story (airline and hotel pricing for a shop), same price for everyone,
+  guardrails, architecture sketch, "status: under construction".
+- `docs/adr/0000-template.md` and ADRs for decisions 2 to 4 above.
+
+**AWS resources:** none.
+
+**Verify:** `git log` shows the first commit; README renders on GitHub.
+
+### Step 2. Bootstrap stack and scripts
+
+**Goal:** the deploy and destroy tooling works for the new project before any real resource exists.
+
+**Reuse (copy, then adapt):**
+- `scripts/lib/common.sh`: change `PROJECT_NAME` to `realtime-dynamic-pricing`. Everything else stays.
+- `scripts/deploy.sh`: keep `show_plan`, `deploy_stack`, red alerts, protected environments,
+  `--auto-approve`. For now remove the Lambda packaging, jar upload and SSM restart parts;
+  they come back in steps 7 and 9.
+- `scripts/destroy.sh`: unchanged apart from the bucket output name.
+- `infra/bootstrap.yaml`: rename the bucket to `realtime-dynamic-pricing-artifacts-${AWS::AccountId}-${AWS::Region}`.
+
+**AWS resources:** S3 artifacts bucket (bootstrap stack).
+
+**Verify:**
+- `bash -n scripts/*.sh` and `shellcheck scripts/*.sh scripts/lib/*.sh` pass.
+- Scripts run under macOS bash 3.2 (`/bin/bash --version`).
+- `./scripts/deploy.sh np` shows a plan with one green `+ create`, `yes` applies it.
+
+### Step 3. Environment map and an empty environment stack
+
+**Goal:** `np` and `pr` exist as configuration; `np` deploys as a nearly empty stack.
+
+**Reuse:** `infra/environments.json` (np unprotected, pr protected), the `Parameters` block of
+`infra/stack.yaml` (`ProjectName`, `Environment` with the `^[a-z]{2,4}$` pattern, `LogRetentionDays`).
+
+**Create:** `infra/stack.yaml` with one cheap placeholder resource (an SSM parameter
+`/realtime-dynamic-pricing/np/version`), because a stack needs at least one resource.
+Tags `Project` and `Environment` come from `deploy.sh`.
+
+**AWS resources:** SSM parameter.
+
+**Verify:**
+- Deploy `np`: plan, `yes`, outputs table.
+- Deploy again: "No changes. Stack ... is up to date."
+- `./scripts/destroy.sh np`, then deploy again (a full cycle proves the scripts).
+- `./scripts/deploy.sh pr --auto-approve` is refused.
+
+### Step 4. ADRs and docs skeleton
+
+**Goal:** documentation structure that every later step only extends.
+
+**Reuse:** `docs/deployment.md` and `docs/commands.md` structure and tone from the reference
+(contents list, "Choose the environment first", one section per service).
+
+**Create:** both files with the CloudFormation sections filled in; the rest as headings.
+
+**AWS resources:** none.
+
+**Verify:** links in the contents lists work on GitHub.
+
+---
+
+## Phase B: Catalogue and API
+
+### Step 5. DynamoDB `products` table and seed script
+
+**Goal:** about 30 products with base prices, stock and categories in DynamoDB.
+
+**Reuse:** naming convention `${ProjectName}-${Environment}-<name>`, `DeletionPolicy` thinking
+from the reference (data resources).
+
+**Create:**
+- `ProductsTable`: partition key `productId` (string), on-demand billing, point-in-time
+  recovery, `DeletionProtectionEnabled` driven by a parameter (true for `pr`).
+- `infra/seed/products.json` (30 products, 5 categories, realistic base prices).
+- `scripts/seed-products.sh <env>`: reads the JSON with `jq`, writes with
+  `aws dynamodb batch-write-item` in chunks of 25 (the API limit). Sets
+  `currentPrice = basePrice`, `version = 0`.
+
+**AWS resources:** DynamoDB table.
+
+**Verify:**
+- `aws dynamodb scan --table-name realtime-dynamic-pricing-np-products --select COUNT` returns 30.
+- Running the seed twice does not create duplicates (same keys overwrite).
+- `destroy.sh` lists the table in red.
+
+### Step 6. API: read the catalogue
+
+**Goal:** `GET /products` and `GET /products/{id}` return products from DynamoDB, running locally.
+
+**Reuse from `api/`:** `pom.xml` (Spring Boot, Java 21, AWS SDK v2 BOM, Jackson 3, virtual threads),
+`StartupInfoLogger` (version from `pom.xml` in the startup log), `*Properties` + `*Config`
+pattern, configuration via `APP_ENVIRONMENT`, `application.yml` layout, `http/*.http` files.
+
+**Create:** `ProductController`, `ProductRepository` (DynamoDB Enhanced Client), `Product` record,
+`ProductNotFoundException` mapped to 404 with a problem detail body. Prices as `BigDecimal`,
+stored as numbers in DynamoDB, never `double`.
+
+**AWS resources:** none new (local API reads `np` with your local credentials).
+
+**Verify:**
+- `./mvnw test` passes (unit tests for the controller with a mocked repository).
+- `curl localhost:8080/products | jq length` returns 30.
+- `curl -i localhost:8080/products/does-not-exist` returns 404.
+
+### Step 7. API on EC2
+
+**Goal:** the API runs in AWS like in the reference.
+
+**Reuse:** `ApiSecurityGroup`, `ApiRole`, `ApiInstanceProfile`, `ApiInstance` with
+`CreationPolicy` + `cfn-signal`, systemd unit, SSM instead of SSH, `ApiAllowedCidr` detection,
+jar upload and SSM restart blocks from `deploy.sh`.
+
+**Change:** IAM policy now allows `dynamodb:GetItem`, `Query`, `Scan` on the products table only.
+
+**AWS resources:** EC2 instance, security group, IAM role and instance profile.
+
+**Verify:**
+- `curl http://<ApiUrl>/actuator/health` returns `UP`.
+- `curl http://<ApiUrl>/products | jq length` returns 30.
+- A second deploy restarts the API through SSM and reports "API restarted and healthy."
+
+---
+
+## Phase C: Events and demand
+
+### Step 8. Kinesis stream and `POST /events`
+
+**Goal:** shopper events (view, cart, order) go from the API into Kinesis.
+
+**Reuse:** `OrdersStream` resource (renamed `EventsStream`), `OrderEventPublisher` with
+PutRecords retries of only the rejected records (exponential backoff + full jitter),
+`BatchPublishResult`, `scripts/read-stream.sh`.
+
+**Create:**
+- Event schema with `eventId` (UUID, set by the client), `type`, `productId`, `sessionId`,
+  `occurredAt`, `schemaVersion`. Validation with Bean Validation.
+- `POST /events` accepts a single event or a batch; returns 202.
+- Partition key: `productId` (ADR from the decisions table).
+
+**AWS resources:** Kinesis Data Stream (1 shard, provisioned).
+
+**Verify:**
+- `POST /events` with a valid event returns 202; an invalid one returns 400.
+- `./scripts/read-stream.sh np` shows the decoded events.
+
+### Step 9. `demand` table and the demand-counter Lambda
+
+**Goal:** per-product, per-minute counters of views, carts and orders.
+
+**Reuse:** `ConsumerFunction` + `ConsumerEventSourceMapping` (batch size, batching window,
+`BisectBatchOnFunctionError`), structured JSON logging and the poison pill handling idea from
+`handler.py`, `aws cloudformation package` step in `deploy.sh`, log group with retention.
+
+**Create:**
+- `DemandTable`: partition key `productId`, sort key `minute` (`2026-12-08T14:54`),
+  attributes `views`, `carts`, `orders`, TTL `expiresAt` (2 hours).
+- `ProcessedEventsTable`: key `eventId`, TTL 24 hours, for idempotency.
+- Lambda `demand-counter` (Java 21, SnapStart): for each record, one `TransactWriteItems`
+  with a conditional put of `eventId` (fails if it already exists) and an `ADD` on the counter.
+  A duplicate delivery fails the condition and is skipped, so nothing is counted twice.
+- Event source mapping with a filter that drops `price_changed` events, and
+  `FunctionResponseTypes: ReportBatchItemFailures` so only failed records are retried.
+- On-failure destination: SQS DLQ. `scripts/replay-dlq.sh <env>` to inspect it.
+
+**AWS resources:** 2 DynamoDB tables, Lambda, event source mapping, SQS queue, log group.
+
+**Verify:**
+- Send 10 view events for one product; the current minute shows `views = 10`.
+- Send the same 10 events again (same `eventId`); the count stays 10.
+- Send a malformed record with `aws kinesis put-record`; it is logged and skipped, the batch continues.
+- Logs Insights query from the reference adapted to the new log fields.
+
+### Step 10. Trending products (first version)
+
+**Goal:** `GET /products/trending` shows what is hot, before pricing exists.
+
+**Create:** a temporary implementation in the API that queries the last 15 minute buckets for
+each product (30 queries, fine at this scale) and sorts by demand score. It gets replaced in
+step 13 by the score that the pricing job stores.
+
+**Verify:** send many events for one product; it moves to the top within seconds.
+
+---
+
+## Phase D: Pricing
+
+### Step 11. Pricing rules as plain Java, with unit tests
+
+**Goal:** the pricing logic is correct before it touches AWS.
+
+**Create:** module `pricing-core` (no AWS dependencies):
+- `DemandScore`: `views + 3 x carts + 10 x orders` over 15 minutes.
+- `PriceCalculator`: compares the score with the product's baseline, returns a target multiplier.
+- `Guardrails`: floor 90 %, ceiling 130 % of base price, max step 5 % per change,
+  cooldown 10 minutes, rounding to 2 decimals (`RoundingMode.HALF_UP`).
+- Optional: low stock + high demand pushes the target higher (fare classes).
+- Every decision returns a `PricingDecision` with the inputs and a human readable reason,
+  so the audit trail can explain it.
+
+**Verify:** JUnit 5 + AssertJ, parameterised tests for each guardrail, edge cases (zero
+baseline, exactly at the ceiling, cooldown boundary). Aim for full branch coverage of this module.
+
+### Step 12. Scheduled pricing Lambda
+
+**Goal:** prices follow demand in AWS.
+
+**Create:**
+- Lambda `pricing` (Java 21, SnapStart) using `pricing-core`.
+- Trigger: a schedule every minute (`AWS::Scheduler::Schedule` or an `AWS::Events::Rule` with
+  `rate(1 minute)`). This is only a timer, not the EventBridge event bus upgrade listed later.
+- For each product: read the last 15 buckets, compute the decision, and if the price changes,
+  `UpdateItem` with a condition on `version` (optimistic locking), so two runs never overwrite
+  each other.
+- After a successful update, put a `price_changed` event (old price, new price, score, reason)
+  onto the stream with `productId` as partition key.
+- Baseline v1: a `baselineDemand` attribute per product from the seed file.
+
+**Honest trade-off:** the DynamoDB update and the Kinesis put are two separate writes. If the put
+fails after the update, the audit trail misses one change. v1 retries the put and logs loudly;
+a correct fix is an outbox via DynamoDB Streams (listed under later upgrades).
+
+**AWS resources:** Lambda, schedule, IAM role, log group.
+
+**Verify:**
+- Send a burst for one product: its price rises by at most 5 % per run and at most once per 10 minutes.
+- Stop the burst: the price steps back towards the base price.
+- `read-stream.sh` shows `price_changed` events.
+
+### Step 13. Trending from the pricing job
+
+**Goal:** trending and pricing use the same signal.
+
+**Change:** the pricing Lambda writes `demandScore` and `scoreUpdatedAt` onto each product.
+`GET /products/trending` scans the 30 products and sorts by score. Remove the step 10 queries.
+
+**Verify:** trending order matches the scores in DynamoDB; API response time drops.
+
+---
+
+## Phase E: Traffic and analytics
+
+### Step 14. Traffic generator
+
+**Goal:** realistic shopper traffic from the outside, like browsers.
+
+**Create:** `traffic/generate.py` (Python 3, `requests` or `httpx`, no AWS SDK):
+- Sessions with a Zipf-like product popularity, funnel drop-off (for example view 100 %,
+  cart 8 %, order 2 %), related products in the same category.
+- Options: `--api-url`, `--sessions-per-minute`, `--duration`, `--hot-product <id>`.
+- Prints a summary per minute (events sent, errors, top products).
+
+**Verify:** run with `--hot-product p-007` for 20 minutes and watch its price and trending
+position with a `watch` + `curl | jq` command from `docs/commands.md`.
+
+### Step 15. Firehose to S3, Glue and Athena
+
+**Goal:** every event, including `price_changed`, lands in the data lake.
+
+**Reuse:** `DataBucket`, `FirehoseRole`, `OrdersFirehose` (now `EventsFirehose`), Glue database
+(no dashes in the name), Glue table with partition projection, Athena workgroup, the lesson
+about appending `\n` so files are newline-delimited JSON.
+
+**Change:** prefix `events/year=.../month=.../day=.../hour=.../`. One Glue table for all events
+with nullable fields per type, partition projection on `year/month/day/hour`.
+
+**AWS resources:** S3 bucket, Firehose, IAM role, Glue database and table, Athena workgroup.
+
+**Verify:** after a minute of traffic, `aws s3 ls --recursive` shows files and
+`SELECT type, count(*) FROM events GROUP BY type` returns all four types.
+
+### Step 16. Saved Athena queries
+
+**Goal:** answers to business questions, saved in the workgroup.
+
+**Reuse:** the `AWS::Athena::NamedQuery` pattern.
+
+**Create:** funnel per product (view, cart, order conversion), price history of one product,
+"why did the price change at 14:32" (joins the `price_changed` reason with demand at that time),
+top trending products per hour, revenue at dynamic price versus base price.
+
+**Verify:** each query runs in the console and scans only the partitions it needs (check
+"Data scanned").
+
+---
+
+## Phase F: Quality and story
+
+### Step 17. Integration tests
+
+**Goal:** the AWS wiring is tested without AWS.
+
+**Create:** Testcontainers + LocalStack (DynamoDB, Kinesis, SQS):
+- API: `POST /events` ends up in the stream; `GET /products` reads seeded data.
+- Demand counter: duplicate events are counted once; a poison record goes to the DLQ path.
+- Pricing: a full run against seeded tables produces the expected price and version.
+
+**Verify:** `./mvnw verify` passes locally with Docker running.
+
+### Step 18. Observability basics
+
+**Goal:** failures are noticed without looking.
+
+**Create:** CloudWatch alarms for Lambda errors, DLQ messages visible > 0, Kinesis
+`IteratorAgeMilliseconds`, API health; an SNS topic with your email. A small dashboard.
+
+**Verify:** put a message in the DLQ by hand, the alarm fires and the email arrives.
+
+### Step 19. README, ADRs, `pr` environment, tag v1.0
+
+**Goal:** a portfolio-ready repository.
+
+**Create:** final README (story, diagram, how to run, trade-offs, what production would need),
+complete ADRs, deploy `pr` once to show the protected flow, then destroy it. Tag `v1.0`.
+
+**Verify:** a fresh clone, following only `docs/deployment.md`, gets to a working `np`.
+
+---
+
+## Later upgrades (optional)
+
+Not part of v1. v1 stays on Glue + Hive partitions + JSON.
+
+| Upgrade | What it changes | Why later |
+|---|---|---|
+| GitHub Actions with OIDC | Build, test and deploy `np` on push; no stored AWS keys. | Needs the tests from step 17 first. |
+| Parquet in the data lake | Firehose record format conversion using the Glue table. | Cheaper Athena scans; JSON is easier to debug first. |
+| Apache Iceberg / S3 Tables | Data lake tables with ACID, schema evolution, compaction. | Valuable once the schema is stable and data volume grows. |
+| EventBridge event bus | `price_changed` published to a bus, other systems subscribe by rule. | Only useful when there are consumers outside the stream. |
+| AWS AppConfig | Guardrails (floor, ceiling, step, cooldown) as live configuration with validation and rollback. | v1 uses Lambda environment variables, which is enough to learn. |
+| Amazon Managed Service for Apache Flink | Sliding windows over the stream replace the per-minute DynamoDB counters. | Strong portfolio item, but costs money per hour even when idle. |
+| Outbox via DynamoDB Streams | `price_changed` events produced from table changes, never lost. | Fixes the trade-off in step 12. |
+| Fargate or API Gateway + Lambda for the API | No single instance, zero-downtime deploys, TLS. | EC2 is already solved and cheap for a demo. |
+
+## Costs and cleanup
+
+Rough figures for `eu-west-2`, check the pricing pages before relying on them:
+
+- Kinesis provisioned, 1 shard: charged per hour, roughly 11 USD per month if left running.
+- EC2 `t3.small`: roughly 15 to 20 USD per month if left running.
+- DynamoDB on-demand, Lambda, Firehose, S3, Athena: cents at demo traffic.
+- A scheduled Lambda every minute: about 43,000 invocations per month, inside the free tier.
+
+`./scripts/destroy.sh np` removes everything except the bootstrap bucket. Destroy at the end of
+a session, redeploy (about 5 minutes) when you continue.
