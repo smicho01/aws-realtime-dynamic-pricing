@@ -1,0 +1,22 @@
+spring:
+  application:
+    name: dynamic-pricing-api
+  threads:
+    virtual:
+      enabled: true
+  mvc:
+    problemdetails:
+      enabled: true
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+
+app:
+  environment: ${APP_ENVIRONMENT:np}
+  version: '@project.version@'
+  dynamodb:
+    region: ${AWS_REGION:eu-west-2}
+    products-table: ${PRODUCTS_TABLE_NAME:realtime-dynamic-pricing-${app.environment}-products}

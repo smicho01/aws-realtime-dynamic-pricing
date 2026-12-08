@@ -1,0 +1,11 @@
+### List all products
+GET {{baseUrl}}/products
+
+### One product
+GET {{baseUrl}}/products/p-001
+
+### Product that does not exist: 404 with a problem detail body
+GET {{baseUrl}}/products/p-999
+
+### Health check
+GET {{baseUrl}}/actuator/health
