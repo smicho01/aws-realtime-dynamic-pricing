@@ -195,6 +195,12 @@ done < <(environment_parameters)
 
 deploy_stack "$MAIN_STACK" infra/stack.yaml "$PROTECTED" "$ENVIRONMENT" "${MAIN_PARAMETERS[@]}"
 
+# A freshly created table is empty; load the catalogue so the environment is usable at once.
+# Only when empty, so a redeploy never resets prices. Protected environments are seeded by hand.
+if [[ "$PROTECTED" != "true" ]]; then
+  ./scripts/seed-products.sh "$ENVIRONMENT" --if-empty
+fi
+
 aws cloudformation describe-stacks \
   --stack-name "$MAIN_STACK" \
   --region "$REGION" \

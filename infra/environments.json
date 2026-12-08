@@ -1,10 +1,14 @@
 {
   "np": {
     "protected": false,
-    "parameters": {}
+    "parameters": {
+      "ProtectData": "false"
+    }
   },
   "pr": {
     "protected": true,
-    "parameters": {}
+    "parameters": {
+      "ProtectData": "true"
+    }
   }
 }

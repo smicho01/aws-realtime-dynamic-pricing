@@ -20,6 +20,7 @@ export BOOTSTRAP_STACK=realtime-dynamic-pricing-bootstrap
 - [CloudFormation](#cloudformation)
 - [Budgets](#budgets)
 - [SSM Parameter Store](#ssm-parameter-store)
+- [DynamoDB](#dynamodb)
 - [Script checks](#script-checks)
 
 ## Account
@@ -104,13 +105,64 @@ aws ssm get-parameter --name "/realtime-dynamic-pricing/${ENV}/environment" \
 
 Prints `np` when the environment stack is deployed.
 
+## DynamoDB
+
+```bash
+export PRODUCTS_TABLE=realtime-dynamic-pricing-${ENV}-products
+```
+
+### Count products
+
+```bash
+aws dynamodb scan --table-name "$PRODUCTS_TABLE" --select COUNT --query Count --output text
+```
+
+`--select COUNT` returns only the number of items, not the items themselves. A scan still reads
+the whole table, which is fine for 30 items and expensive for millions.
+
+### Read one product
+
+```bash
+aws dynamodb get-item --table-name "$PRODUCTS_TABLE" \
+  --key '{"productId": {"S": "p-001"}}' --output json
+```
+
+The key and the result use DynamoDB JSON: every value carries its type, `S` for string,
+`N` for number (sent as a string to keep decimals exact).
+
+### List products as a table
+
+```bash
+aws dynamodb scan --table-name "$PRODUCTS_TABLE" \
+  --query "Items[].[productId.S, category.S, basePrice.N, currentPrice.N, stock.N]" \
+  --output table
+```
+
+### Change the stock of one product
+
+```bash
+aws dynamodb update-item --table-name "$PRODUCTS_TABLE" \
+  --key '{"productId": {"S": "p-001"}}' \
+  --update-expression "SET stock = :stock" \
+  --expression-attribute-values '{":stock": {"N": "3"}}' \
+  --return-values UPDATED_NEW
+```
+
+Useful later to test the low-stock pricing rule.
+
+### Reset all prices to base
+
+```bash
+./scripts/seed-products.sh "$ENV"
+```
+
 ## Script checks
 
 ### Syntax check and lint
 
 ```bash
 bash -n scripts/*.sh scripts/lib/common.sh
-(cd scripts && shellcheck -x deploy.sh destroy.sh lib/common.sh)
+(cd scripts && shellcheck -x *.sh lib/common.sh)
 ```
 
 `bash -n` parses without running. `shellcheck -x` follows the sourced `lib/common.sh`, so run it
