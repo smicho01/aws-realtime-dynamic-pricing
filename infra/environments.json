@@ -1,0 +1,10 @@
+{
+  "np": {
+    "protected": false,
+    "parameters": {}
+  },
+  "pr": {
+    "protected": true,
+    "parameters": {}
+  }
+}

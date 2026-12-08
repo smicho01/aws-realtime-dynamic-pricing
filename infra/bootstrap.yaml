@@ -1,0 +1,73 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Realtime Dynamic Pricing bootstrap - shared artifacts bucket and a monthly cost alert. Shared by all environments.
+
+Parameters:
+  BudgetAlertEmail:
+    Type: String
+    AllowedPattern: "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"
+    ConstraintDescription: A valid email address.
+    Description: Receives the cost budget alerts. Passed by deploy.sh from BUDGET_ALERT_EMAIL, never stored in the repository.
+  MonthlyBudgetUsd:
+    Type: Number
+    Default: 20
+    MinValue: 1
+    Description: Monthly cost limit in USD for the whole account. Alerts fire at 80 % actual and 100 % forecast.
+
+Resources:
+
+  # Receives packaged Lambda code and the API jar before the environment stack is deployed,
+  # so it has to live in its own stack. Fixed, predictable name: account id and region keep
+  # it globally unique, and a second bootstrap in the same account fails loudly instead of
+  # creating a duplicate.
+  ArtifactsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub realtime-dynamic-pricing-artifacts-${AWS::AccountId}-${AWS::Region}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-old-artifacts
+            Status: Enabled
+            ExpirationInDays: 30
+
+  # Safety net for a learning account: an email when the month's spend reaches 80 % of the
+  # limit, and when the forecast says it will pass 100 %. Covers the whole account, not only
+  # this project, because a forgotten resource anywhere costs the same. Budgets only alert;
+  # they never stop or delete resources.
+  MonthlyCostBudget:
+    Type: AWS::Budgets::Budget
+    Properties:
+      Budget:
+        BudgetName: realtime-dynamic-pricing-monthly
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit:
+          Amount: !Ref MonthlyBudgetUsd
+          Unit: USD
+      NotificationsWithSubscribers:
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 80
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref BudgetAlertEmail
+        - Notification:
+            NotificationType: FORECASTED
+            ComparisonOperator: GREATER_THAN
+            Threshold: 100
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref BudgetAlertEmail
+
+Outputs:
+  ArtifactsBucketName:
+    Value: !Ref ArtifactsBucket
+  BudgetName:
+    Value: realtime-dynamic-pricing-monthly
