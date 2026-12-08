@@ -11,6 +11,7 @@ and change nothing until you approve it.
 - [Environments](#environments)
 - [What gets deployed](#what-gets-deployed)
 - [Deploy](#deploy)
+- [Seed the product catalogue](#seed-the-product-catalogue)
 - [Destroy](#destroy)
 - [Working session routine](#working-session-routine)
 - [Costs](#costs)
@@ -49,7 +50,7 @@ Every resource name contains the environment code, for example
 | Stack | Template | Contents |
 |---|---|---|
 | `realtime-dynamic-pricing-bootstrap` | `infra/bootstrap.yaml` | Artifacts bucket (Lambda code, API jar), monthly cost budget with email alerts. Shared by all environments. |
-| `realtime-dynamic-pricing-<env>` | `infra/stack.yaml` | Everything the environment runs. Currently only an SSM parameter marking the environment; it grows step by step. |
+| `realtime-dynamic-pricing-<env>` | `infra/stack.yaml` | Everything the environment runs: SSM parameter marking the environment, DynamoDB `products` table. It grows step by step. |
 
 ## Deploy
 
@@ -71,6 +72,27 @@ Non-interactive (not allowed for protected environments):
 ```bash
 ./scripts/deploy.sh np --auto-approve
 ```
+
+## Seed the product catalogue
+
+The `products` table is the system of record for the catalogue and current prices.
+[`infra/seed/products.json`](../infra/seed/products.json) holds 30 products in 5 categories.
+
+`deploy.sh` loads them automatically for unprotected environments when the table is empty,
+so a fresh `np` is usable at once and a redeploy never resets prices.
+
+To reset every price to its base price, or to load changes made to the seed file:
+
+```bash
+./scripts/seed-products.sh np
+```
+
+Protected environments are never seeded automatically; `./scripts/seed-products.sh pr` asks
+you to type `pr`.
+
+The `ProtectData` parameter in `infra/environments.json` turns on deletion protection and
+point-in-time recovery for tables. It is `true` for `pr`, so destroying `pr` fails until
+it is set to `false` and deployed. That is deliberate.
 
 ## Destroy
 
@@ -96,6 +118,7 @@ The bootstrap stack stays between sessions. It costs close to nothing.
 ## Costs
 
 - Bootstrap: the artifacts bucket holds a few MB; the first two budgets in an account are free.
-- Environment stack: currently free (one standard SSM parameter).
+- Environment stack: an idle on-demand DynamoDB table costs only storage (cents for 30 items).
+  Point-in-time recovery, enabled only for `pr`, is charged per GB of table size.
 - The budget covers the whole account, not only this project, and only sends alerts.
   It never stops or deletes resources.

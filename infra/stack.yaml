@@ -10,6 +10,14 @@ Parameters:
     AllowedPattern: "^[a-z]{2,4}$"
     ConstraintDescription: Short lowercase environment code, for example np or pr.
     Description: Environment code used in every resource name, for example np (non-prod) or pr (prod).
+  ProtectData:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: Turns on deletion protection and point-in-time recovery for tables. True for prod.
+
+Conditions:
+  ShouldProtectData: !Equals [!Ref ProtectData, "true"]
 
 Resources:
 
@@ -23,8 +31,28 @@ Resources:
       Value: !Ref Environment
       Description: !Sub Marker of the ${ProjectName} ${Environment} environment stack.
 
+  # System of record for the catalogue and current prices. One item per product.
+  # On-demand billing: no capacity planning, and an idle table costs nothing apart from storage.
+  # Prices are stored as DynamoDB numbers (exact decimals), never as floating point.
+  ProductsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub ${ProjectName}-${Environment}-products
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: productId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: productId
+          KeyType: HASH
+      DeletionProtectionEnabled: !If [ShouldProtectData, true, false]
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: !If [ShouldProtectData, true, false]
+
 Outputs:
   Environment:
     Value: !Ref Environment
   EnvironmentMarkerParameter:
     Value: !Ref EnvironmentMarker
+  ProductsTableName:
+    Value: !Ref ProductsTable
