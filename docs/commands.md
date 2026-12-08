@@ -22,6 +22,7 @@ export BOOTSTRAP_STACK=realtime-dynamic-pricing-bootstrap
 - [SSM Parameter Store](#ssm-parameter-store)
 - [DynamoDB](#dynamodb)
 - [Spring Boot API](#spring-boot-api)
+- [API on EC2](#api-on-ec2)
 - [Script checks](#script-checks)
 
 ## Account
@@ -205,6 +206,91 @@ curl -s localhost:8080/actuator/health                      # {"status":"UP",...
 
 The same requests are in `api/http/products.http` for the IntelliJ HTTP client
 (environment `local`).
+
+## API on EC2
+
+The API runs on an EC2 instance (Amazon Linux 2023, Java 21) as the systemd service
+`dynamic-pricing-api`, under the unprivileged user `pricingapi`. Port 8080 is open only to the
+address detected by `deploy.sh`. There is no SSH: shell access and commands go through
+AWS Systems Manager (SSM).
+
+```bash
+export API_URL=$(aws cloudformation describe-stacks --stack-name "$STACK" \
+  --query "Stacks[0].Outputs[?OutputKey=='ApiUrl'].OutputValue" --output text)
+export INSTANCE_ID=$(aws cloudformation describe-stacks --stack-name "$STACK" \
+  --query "Stacks[0].Outputs[?OutputKey=='ApiInstanceId'].OutputValue" --output text)
+```
+
+### Call the API on EC2
+
+```bash
+curl -s "$API_URL/actuator/health"
+curl -s "$API_URL/products" | jq length
+curl -s "$API_URL/products/p-001" | jq
+```
+
+For the IntelliJ HTTP client, put the address in `api/http/http-client.private.env.json`
+(ignored by git) under an environment named `np`.
+
+### Open a shell on the instance (Session Manager)
+
+Requires the Session Manager plugin for the AWS CLI, once:
+`brew install --cask session-manager-plugin`. Alternatively: EC2 console, the instance,
+Connect, Session Manager.
+
+```bash
+aws ssm start-session --target "$INSTANCE_ID"
+```
+
+### On the instance
+
+Service status:
+
+```bash
+sudo systemctl status dynamic-pricing-api
+```
+
+Application logs (`-o cat` prints the log lines without the journal prefix, `-f` follows):
+
+```bash
+sudo journalctl -u dynamic-pricing-api -o cat --no-pager | grep "Environment:"
+sudo journalctl -u dynamic-pricing-api -o cat -f
+```
+
+First-boot log of the user data script (installation, health check, `cfn-signal`):
+
+```bash
+sudo tail -50 /var/log/cloud-init-output.log
+```
+
+User running the JVM (should be `pricingapi`, not root):
+
+```bash
+ps -o user,pid,cmd -C java
+```
+
+Restart the service; it downloads the current jar from S3 before starting:
+
+```bash
+sudo systemctl restart dynamic-pricing-api
+```
+
+### Run a command without opening a shell (SSM Run Command)
+
+The same mechanism `deploy.sh` uses to restart the API after uploading a new jar.
+
+```bash
+COMMAND_ID=$(aws ssm send-command \
+  --instance-ids "$INSTANCE_ID" \
+  --document-name AWS-RunShellScript \
+  --parameters 'commands=["systemctl is-active dynamic-pricing-api"]' \
+  --query "Command.CommandId" --output text)
+
+aws ssm wait command-executed --command-id "$COMMAND_ID" --instance-id "$INSTANCE_ID"
+
+aws ssm get-command-invocation --command-id "$COMMAND_ID" --instance-id "$INSTANCE_ID" \
+  --query "StandardOutputContent" --output text
+```
 
 ## Script checks
 

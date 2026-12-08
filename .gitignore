@@ -25,6 +25,7 @@ infra/packaged-*.yaml
 *.log
 
 # Local secrets and env files
+http-client.private.env.json
 .env
 .env.*
 *.pem

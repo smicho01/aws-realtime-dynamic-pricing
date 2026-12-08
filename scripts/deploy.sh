@@ -7,8 +7,13 @@
 # replacements in red, and executes the change set only after approval.
 # Stacks without changes are skipped.
 #
+# Between the two stacks it builds the API jar and uploads it to the artifacts bucket.
+# After the environment stack it seeds an empty products table and, when the API instance
+# already existed, restarts the API through SSM so it loads the new jar.
+#
 # Requires BUDGET_ALERT_EMAIL in the environment: the bootstrap stack creates a monthly
 # cost budget that emails this address. Keeping it out of the repository keeps it private.
+# API_ALLOWED_CIDR optionally overrides the address allowed to call the API.
 #
 # Usage:
 #   ./scripts/deploy.sh np
@@ -19,7 +24,7 @@ set -euo pipefail
 # shellcheck source=lib/common.sh
 source "$(dirname "$0")/lib/common.sh"
 
-require_tools aws jq
+require_tools aws jq curl
 
 usage() {
   echo "Usage: $0 <environment> [--auto-approve]"
@@ -187,11 +192,40 @@ info "Environment: ${ENVIRONMENT} (protected: ${PROTECTED})"
 deploy_stack "$BOOTSTRAP_STACK" infra/bootstrap.yaml false shared \
   "BudgetAlertEmail=${BUDGET_ALERT_EMAIL}"
 
+ARTIFACTS_BUCKET=$(stack_output "$BOOTSTRAP_STACK" ArtifactsBucketName)
+
+# The jar goes to S3 before the environment stack is deployed: a new instance downloads it
+# on first boot, and CloudFormation waits until that instance reports a healthy API.
+info "Building the API jar"
+(cd api && ./mvnw -q -DskipTests package)
+API_JAR=$(find api/target -maxdepth 1 -name '*.jar' ! -name '*-plain.jar' | head -n 1)
+if [[ -z "$API_JAR" ]]; then
+  error "No jar found in api/target after the build."
+  exit 1
+fi
+
+API_JAR_KEY="api/${ENVIRONMENT}/dynamic-pricing-api.jar"
+info "Uploading ${API_JAR} to s3://${ARTIFACTS_BUCKET}/${API_JAR_KEY}"
+aws s3 cp "$API_JAR" "s3://${ARTIFACTS_BUCKET}/${API_JAR_KEY}" --region "$REGION" --only-show-errors
+
+# The API is reachable only from one address. API_ALLOWED_CIDR overrides the
+# detected public IP, so the address never has to be stored in the repository.
+if [[ -n "${API_ALLOWED_CIDR:-}" ]]; then
+  ALLOWED_CIDR="$API_ALLOWED_CIDR"
+else
+  ALLOWED_CIDR="$(curl -sf https://checkip.amazonaws.com | tr -d '[:space:]')/32"
+fi
+info "API access allowed from ${ALLOWED_CIDR}"
+
 # while-read instead of mapfile: macOS ships bash 3.2, which has no mapfile.
 MAIN_PARAMETERS=()
 while IFS= read -r parameter; do
   MAIN_PARAMETERS+=("$parameter")
 done < <(environment_parameters)
+MAIN_PARAMETERS+=("ArtifactsBucketName=${ARTIFACTS_BUCKET}" "ApiAllowedCidr=${ALLOWED_CIDR}")
+
+# Instance id before the deploy. Empty when the instance does not exist yet.
+INSTANCE_BEFORE=$(stack_output "$MAIN_STACK" ApiInstanceId)
 
 deploy_stack "$MAIN_STACK" infra/stack.yaml "$PROTECTED" "$ENVIRONMENT" "${MAIN_PARAMETERS[@]}"
 
@@ -199,6 +233,34 @@ deploy_stack "$MAIN_STACK" infra/stack.yaml "$PROTECTED" "$ENVIRONMENT" "${MAIN_
 # Only when empty, so a redeploy never resets prices. Protected environments are seeded by hand.
 if [[ "$PROTECTED" != "true" ]]; then
   ./scripts/seed-products.sh "$ENVIRONMENT" --if-empty
+fi
+
+# User data runs only on the first boot, so an instance that already existed does not pick up
+# the new jar by itself. SSM Run Command restarts the service (which downloads the jar before
+# every start) and waits for the health check. No SSH, no open port 22. A new or replaced
+# instance already runs the uploaded jar, so it is skipped.
+INSTANCE_ID=$(stack_output "$MAIN_STACK" ApiInstanceId)
+if [[ -n "$INSTANCE_BEFORE" && "$INSTANCE_BEFORE" != "None" && "$INSTANCE_BEFORE" == "$INSTANCE_ID" ]]; then
+  info "Restarting the API on ${INSTANCE_ID} to load the new jar"
+  # shellcheck disable=SC2016  # $(seq ...) must run on the instance, not locally
+  COMMAND_ID=$(aws ssm send-command \
+    --instance-ids "$INSTANCE_ID" \
+    --document-name AWS-RunShellScript \
+    --comment "Restart dynamic-pricing-api with the new jar" \
+    --parameters 'commands=["systemctl restart dynamic-pricing-api","for attempt in $(seq 1 18); do curl -sf http://localhost:8080/actuator/health && exit 0; sleep 5; done; exit 1"]' \
+    --region "$REGION" \
+    --query "Command.CommandId" \
+    --output text)
+
+  if aws ssm wait command-executed --command-id "$COMMAND_ID" --instance-id "$INSTANCE_ID" --region "$REGION"; then
+    success "API restarted and healthy."
+  else
+    error "API restart failed. Output of the command on the instance:"
+    aws ssm get-command-invocation \
+      --command-id "$COMMAND_ID" --instance-id "$INSTANCE_ID" --region "$REGION" \
+      --query "[StandardOutputContent, StandardErrorContent]" --output text >&2 || true
+    exit 1
+  fi
 fi
 
 aws cloudformation describe-stacks \
