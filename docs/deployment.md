@@ -12,6 +12,7 @@ and change nothing until you approve it.
 - [What gets deployed](#what-gets-deployed)
 - [Deploy](#deploy)
 - [Seed the product catalogue](#seed-the-product-catalogue)
+- [API on EC2](#api-on-ec2)
 - [Destroy](#destroy)
 - [Working session routine](#working-session-routine)
 - [Costs](#costs)
@@ -20,6 +21,7 @@ and change nothing until you approve it.
 
 - AWS CLI v2 with credentials for the target account (`aws sts get-caller-identity` works).
 - `jq`.
+- Java 21 (the deploy builds the API jar with `api/mvnw`).
 - Region: `eu-west-2` by default. `AWS_REGION` overrides it.
 - `BUDGET_ALERT_EMAIL` exported in your shell. The bootstrap stack creates a monthly cost
   budget that emails this address. It is read from the environment so it never lands in the
@@ -50,7 +52,7 @@ Every resource name contains the environment code, for example
 | Stack | Template | Contents |
 |---|---|---|
 | `realtime-dynamic-pricing-bootstrap` | `infra/bootstrap.yaml` | Artifacts bucket (Lambda code, API jar), monthly cost budget with email alerts. Shared by all environments. |
-| `realtime-dynamic-pricing-<env>` | `infra/stack.yaml` | Everything the environment runs: SSM parameter marking the environment, DynamoDB `products` table. It grows step by step. |
+| `realtime-dynamic-pricing-<env>` | `infra/stack.yaml` | Everything the environment runs: SSM parameter marking the environment, DynamoDB `products` table, API on EC2 with its security group and role. It grows step by step. |
 
 ## Deploy
 
@@ -58,7 +60,15 @@ Every resource name contains the environment code, for example
 ./scripts/deploy.sh np
 ```
 
-For each stack (bootstrap first) the script:
+The script runs these stages in order:
+1. bootstrap stack (plan, approve, apply),
+2. builds the API jar and uploads it to `s3://<artifacts bucket>/api/<env>/dynamic-pricing-api.jar`,
+3. detects your public IP, the only address allowed to call the API (`API_ALLOWED_CIDR` overrides it),
+4. environment stack (plan, approve, apply),
+5. seeds an empty products table (unprotected environments only),
+6. restarts the API through SSM when the instance already existed, so it loads the new jar.
+
+For each stack the plan works the same way:
 1. creates a CloudFormation change set,
 2. prints the plan: green `+ create`, yellow `~ update`, red `- DELETE` and `-/+ REPLACE`,
 3. shows a red alert when anything would be deleted or replaced,
@@ -94,6 +104,36 @@ The `ProtectData` parameter in `infra/environments.json` turns on deletion prote
 point-in-time recovery for tables. It is `true` for `pr`, so destroying `pr` fails until
 it is set to `false` and deployed. That is deliberate.
 
+## API on EC2
+
+Every environment runs the API on its own EC2 instance:
+
+- **Image**: latest Amazon Linux 2023, resolved at deploy time from the public SSM parameter
+  `/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64`. When AWS publishes
+  a new image, the next plan shows `REPLACE ApiInstance`; the instance holds no data, so
+  replacing it is safe.
+- **Network**: default VPC with a public IP. The security group allows only TCP 8080 from
+  the detected address. No port 22.
+- **Access**: AWS Systems Manager. `aws ssm start-session` opens a shell through the AWS API,
+  controlled by IAM and logged in CloudTrail. No SSH keys exist.
+- **Role**: read-only access to this environment's products table, read access to this
+  environment's jar, SSM. The AWS SDK in the API uses these credentials automatically.
+- **Startup**: user data runs once on first boot. It installs Java 21 (Amazon Corretto) and the
+  systemd service `dynamic-pricing-api`, which runs as the unprivileged user `pricingapi` with
+  `APP_ENVIRONMENT`, `AWS_REGION` and `PRODUCTS_TABLE_NAME` set, and downloads the current jar
+  from S3 before every start.
+- **Readiness**: a `CreationPolicy` makes CloudFormation wait up to 10 minutes for `cfn-signal`
+  from the instance, sent only after the API answers its health check. A successful deploy
+  therefore means a working API; a failed start rolls the stack back.
+- **Code updates**: user data does not run again, so `deploy.sh` restarts the service through
+  SSM Run Command after uploading a new jar. The restart causes a few seconds of downtime;
+  zero-downtime deployments would need several instances behind a load balancer.
+- **Your IP changed** (other network, router restart): run `./scripts/deploy.sh np` again.
+  The plan shows `~ update ApiSecurityGroup` with the new address.
+
+Commands for calling the API, opening a shell and reading logs:
+[commands reference](commands.md#api-on-ec2).
+
 ## Destroy
 
 ```bash
@@ -118,7 +158,9 @@ The bootstrap stack stays between sessions. It costs close to nothing.
 ## Costs
 
 - Bootstrap: the artifacts bucket holds a few MB; the first two budgets in an account are free.
-- Environment stack: an idle on-demand DynamoDB table costs only storage (cents for 30 items).
+- Environment stack: the EC2 `t3.small` instance is the main cost, roughly 0.02 USD per hour
+  while it exists (check the EC2 pricing page). An idle on-demand DynamoDB table costs only
+  storage (cents for 30 items).
   Point-in-time recovery, enabled only for `pr`, is charged per GB of table size.
 - The budget covers the whole account, not only this project, and only sends alerts.
   It never stops or deletes resources.

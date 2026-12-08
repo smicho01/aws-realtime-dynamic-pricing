@@ -15,6 +15,23 @@ Parameters:
     Default: "false"
     AllowedValues: ["true", "false"]
     Description: Turns on deletion protection and point-in-time recovery for tables. True for prod.
+  ArtifactsBucketName:
+    Type: String
+    Description: Bucket from the bootstrap stack holding the API jar under api/<environment>/.
+  ApiAllowedCidr:
+    Type: String
+    AllowedPattern: "^([0-9]{1,3}\\.){3}[0-9]{1,3}/([0-9]|[1-2][0-9]|3[0-2])$"
+    ConstraintDescription: An IPv4 CIDR block, for example 81.2.3.4/32.
+    Description: Only this address range can reach the API on port 8080.
+  ApiInstanceType:
+    Type: String
+    Default: t3.small
+    AllowedValues: [t3.micro, t3.small, t3.medium]
+    Description: EC2 instance type running the API.
+  LatestAmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+    Description: Latest Amazon Linux 2023 AMI, resolved from the public SSM parameter at deploy time.
 
 Conditions:
   ShouldProtectData: !Equals [!Ref ProtectData, "true"]
@@ -49,6 +66,120 @@ Resources:
       PointInTimeRecoverySpecification:
         PointInTimeRecoveryEnabled: !If [ShouldProtectData, true, false]
 
+  # Firewall of the API instance: only port 8080, only from ApiAllowedCidr.
+  # No port 22: shell access goes through SSM Session Manager instead of SSH.
+  ApiSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: !Sub Dynamic Pricing API (${Environment}) - port 8080 from the allowed address only
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 8080
+          ToPort: 8080
+          CidrIp: !Ref ApiAllowedCidr
+          Description: API access
+
+  # Role of the API instance: read this environment's products table, read this
+  # environment's jar, and be managed through SSM. The AWS SDK in the API picks these
+  # credentials up automatically, so no access keys exist anywhere. Read-only on purpose:
+  # only the pricing function will ever change prices.
+  ApiRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Policies:
+        - PolicyName: read-products-read-jar
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:Query
+                  - dynamodb:Scan
+                Resource: !GetAtt ProductsTable.Arn
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub arn:aws:s3:::${ArtifactsBucketName}/api/${Environment}/*
+
+  ApiInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles:
+        - !Ref ApiRole
+
+  # The API server. User data runs once, on first boot: it installs Java 21 and a
+  # systemd service that downloads the current jar from S3 before every start.
+  # CreationPolicy makes CloudFormation wait until the instance reports that the
+  # API answers its health check, so a successful deploy means a working API.
+  ApiInstance:
+    Type: AWS::EC2::Instance
+    CreationPolicy:
+      ResourceSignal:
+        Count: 1
+        Timeout: PT10M
+    Properties:
+      ImageId: !Ref LatestAmiId
+      InstanceType: !Ref ApiInstanceType
+      IamInstanceProfile: !Ref ApiInstanceProfile
+      SecurityGroupIds:
+        - !GetAtt ApiSecurityGroup.GroupId
+      Tags:
+        - Key: Name
+          Value: !Sub ${ProjectName}-${Environment}-api
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -euxo pipefail
+
+          signal() {
+            /opt/aws/bin/cfn-signal --exit-code "$1" --stack ${AWS::StackName} --resource ApiInstance --region ${AWS::Region}
+          }
+          trap 'signal 1' ERR
+
+          dnf install -y java-21-amazon-corretto-headless aws-cfn-bootstrap
+
+          useradd --system --no-create-home --shell /sbin/nologin pricingapi
+          mkdir -p /opt/dynamic-pricing-api
+
+          cat > /etc/systemd/system/dynamic-pricing-api.service <<'UNIT'
+          [Unit]
+          Description=Dynamic Pricing API
+          After=network-online.target
+          Wants=network-online.target
+
+          [Service]
+          User=pricingapi
+          Environment=APP_ENVIRONMENT=${Environment}
+          Environment=AWS_REGION=${AWS::Region}
+          Environment=PRODUCTS_TABLE_NAME=${ProductsTable}
+          ExecStartPre=+/usr/bin/aws s3 cp s3://${ArtifactsBucketName}/api/${Environment}/dynamic-pricing-api.jar /opt/dynamic-pricing-api/app.jar
+          ExecStart=/usr/bin/java -Xmx512m -jar /opt/dynamic-pricing-api/app.jar
+          Restart=on-failure
+          RestartSec=5
+
+          [Install]
+          WantedBy=multi-user.target
+          UNIT
+
+          systemctl daemon-reload
+          systemctl enable --now dynamic-pricing-api
+
+          for attempt in $(seq 1 36); do
+            curl -sf http://localhost:8080/actuator/health && break
+            sleep 5
+          done
+          curl -sf http://localhost:8080/actuator/health
+          signal 0
+
 Outputs:
   Environment:
     Value: !Ref Environment
@@ -56,3 +187,7 @@ Outputs:
     Value: !Ref EnvironmentMarker
   ProductsTableName:
     Value: !Ref ProductsTable
+  ApiUrl:
+    Value: !Sub http://${ApiInstance.PublicIp}:8080
+  ApiInstanceId:
+    Value: !Ref ApiInstance
