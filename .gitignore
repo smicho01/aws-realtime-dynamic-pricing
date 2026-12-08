@@ -1,0 +1,30 @@
+# Maven build output
+target/
+.mvn/wrapper/maven-wrapper.jar
+
+# IDE
+.idea/
+*.iml
+.vscode/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Python (traffic generator)
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+
+# CloudFormation packaging artifacts
+infra/packaged-*.yaml
+
+# Local LocalStack data and logs
+.localstack/
+*.log
+
+# Local secrets and env files
+.env
+.env.*
+*.pem
