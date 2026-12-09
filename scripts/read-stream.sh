@@ -29,9 +29,10 @@ iterator=$(aws kinesis get-shard-iterator \
 while true; do
   response=$(aws kinesis get-records --shard-iterator "$iterator" --region "$REGION" --output json)
 
+  # printf adds exactly one newline: records from the API already end with one,
+  # records sent by hand usually do not, and $(...) strips the existing one.
   echo "$response" | jq -r '.Records[].Data' | while read -r record; do
-    echo "$record" | base64 -d
-    echo
+    printf '%s\n' "$(echo "$record" | base64 -d)"
   done
 
   millis_behind=$(echo "$response" | jq -r '.MillisBehindLatest')

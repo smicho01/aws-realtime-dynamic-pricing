@@ -22,6 +22,7 @@ export BOOTSTRAP_STACK=realtime-dynamic-pricing-bootstrap
 - [SSM Parameter Store](#ssm-parameter-store)
 - [DynamoDB](#dynamodb)
 - [Kinesis Data Stream](#kinesis-data-stream)
+- [Demand counter Lambda](#demand-counter-lambda)
 - [Spring Boot API](#spring-boot-api)
 - [API on EC2](#api-on-ec2)
 - [Script checks](#script-checks)
@@ -201,6 +202,111 @@ aws kinesis put-record --stream-name "$STREAM" --partition-key p-001 \
 
 `--cli-binary-format raw-in-base64-out` lets you pass plain JSON; without it AWS CLI v2 expects
 base64. Useful later to send malformed records and test how consumers handle them.
+
+## Demand counter Lambda
+
+```bash
+export FUNCTION=realtime-dynamic-pricing-${ENV}-demand-counter
+export DEMAND_TABLE=realtime-dynamic-pricing-${ENV}-demand
+export PROCESSED_TABLE=realtime-dynamic-pricing-${ENV}-processed-events
+```
+
+### Show the function, its live version and SnapStart state
+
+```bash
+aws lambda get-alias --function-name "$FUNCTION" --name live --query FunctionVersion --output text
+aws lambda get-function-configuration --function-name "$FUNCTION" --qualifier live \
+  --query "[Version, Runtime, Architectures[0], MemorySize, SnapStart, LastUpdateStatus]" --output json
+```
+
+`SnapStart.OptimizationStatus` is `On` for a published version with a snapshot.
+
+### Show the event source mapping
+
+```bash
+aws lambda list-event-source-mappings --function-name "$FUNCTION:live" \
+  --query "EventSourceMappings[].[State, BatchSize, LastProcessingResult]" --output table
+```
+
+`State` should be `Enabled`. `LastProcessingResult` is `OK`, or `PROBLEM: ...` when invocations fail.
+
+### Follow the logs
+
+```bash
+aws logs tail "/aws/lambda/$FUNCTION" --follow --format short
+aws logs tail "/aws/lambda/$FUNCTION" --since 15m --filter-pattern '"Skipping invalid record"'
+```
+
+Each application line is one JSON object (`level`, `message` and fields). `START`, `END` and
+`REPORT` lines come from Lambda; `REPORT` shows duration, memory and, after a cold start,
+`Restore Duration` for SnapStart.
+
+### Logs Insights: counted events over time
+
+In the CloudWatch console, Logs Insights, select the log group and run:
+
+```
+filter message = "Batch processed"
+| stats sum(records) as records, sum(counted) as counted, sum(duplicates) as duplicates,
+        sum(skipped) as skipped, sum(failed) as failed by bin(5m)
+| sort bin(5m) desc
+```
+
+And the invalid records:
+
+```
+filter level = "WARN"
+| fields @timestamp, sequenceNumber, partitionKey, reason, data
+| sort @timestamp desc
+| limit 20
+```
+
+### Read the demand of one product
+
+```bash
+aws dynamodb query --table-name "$DEMAND_TABLE" \
+  --key-condition-expression "productId = :p" \
+  --expression-attribute-values '{":p": {"S": "p-001"}}' \
+  --query "Items[].[minute.S, views.N, carts.N, orders.N]" --output table
+```
+
+A counter that never received an event is missing from the item, so it shows as `None`.
+
+### Count processed event ids
+
+```bash
+aws dynamodb scan --table-name "$PROCESSED_TABLE" --select COUNT --query Count --output text
+```
+
+### Test exactly-once counting
+
+Send the same event twice. Both calls return `202`, but the counter grows only once:
+
+```bash
+EVENT="[{\"eventId\": \"$(uuidgen)\", \"type\": \"order\", \"productId\": \"p-002\",
+  \"sessionId\": \"s-dup\", \"occurredAt\": \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}]"
+curl -s -X POST "$API_URL/events" -H 'Content-Type: application/json' -d "$EVENT"; echo
+curl -s -X POST "$API_URL/events" -H 'Content-Type: application/json' -d "$EVENT"; echo
+```
+
+Strictly, the two copies get different `receivedAt` values; when they fall into different
+minutes the second one is still skipped, because the event id decides, not the minute.
+
+### Send an invalid record
+
+```bash
+aws kinesis put-record --stream-name "$STREAM" --partition-key p-001 \
+  --cli-binary-format raw-in-base64-out --data 'this is not json'
+```
+
+The function logs `Skipping invalid record` and carries on; nothing goes to the dead-letter queue.
+
+### Inspect the dead-letter queue
+
+```bash
+./scripts/inspect-dlq.sh "$ENV"            # show failed batches and their records
+./scripts/inspect-dlq.sh "$ENV" --delete   # show, then remove them
+```
 
 ## Spring Boot API
 
