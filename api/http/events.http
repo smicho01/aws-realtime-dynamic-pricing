@@ -1,0 +1,31 @@
+### Send one view event (a single event is an array with one element)
+POST {{baseUrl}}/events
+Content-Type: application/json
+
+[
+  {
+    "eventId": "{{$random.uuid}}",
+    "type": "view",
+    "productId": "p-007",
+    "sessionId": "s-http-client",
+    "occurredAt": "{{$isoTimestamp}}"
+  }
+]
+
+### Send a small funnel: view, cart and order of one product
+POST {{baseUrl}}/events
+Content-Type: application/json
+
+[
+  {"eventId": "{{$random.uuid}}", "type": "view",  "productId": "p-001", "sessionId": "s-funnel", "occurredAt": "{{$isoTimestamp}}"},
+  {"eventId": "{{$random.uuid}}", "type": "cart",  "productId": "p-001", "sessionId": "s-funnel", "occurredAt": "{{$isoTimestamp}}"},
+  {"eventId": "{{$random.uuid}}", "type": "order", "productId": "p-001", "sessionId": "s-funnel", "occurredAt": "{{$isoTimestamp}}"}
+]
+
+### Invalid event type: 400 with a problem detail body
+POST {{baseUrl}}/events
+Content-Type: application/json
+
+[
+  {"eventId": "{{$random.uuid}}", "type": "wishlist", "productId": "p-001", "sessionId": "s-bad", "occurredAt": "{{$isoTimestamp}}"}
+]

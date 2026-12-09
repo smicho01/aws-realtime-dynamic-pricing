@@ -20,3 +20,8 @@ app:
   dynamodb:
     region: ${AWS_REGION:eu-west-2}
     products-table: ${PRODUCTS_TABLE_NAME:realtime-dynamic-pricing-${app.environment}-products}
+  kinesis:
+    region: ${AWS_REGION:eu-west-2}
+    stream-name: ${EVENTS_STREAM_NAME:realtime-dynamic-pricing-${app.environment}-events}
+    max-retries: 8
+    retry-base-delay: 200ms

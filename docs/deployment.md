@@ -52,7 +52,7 @@ Every resource name contains the environment code, for example
 | Stack | Template | Contents |
 |---|---|---|
 | `realtime-dynamic-pricing-bootstrap` | `infra/bootstrap.yaml` | Artifacts bucket (Lambda code, API jar), monthly cost budget with email alerts. Shared by all environments. |
-| `realtime-dynamic-pricing-<env>` | `infra/stack.yaml` | Everything the environment runs: SSM parameter marking the environment, DynamoDB `products` table, API on EC2 with its security group and role. It grows step by step. |
+| `realtime-dynamic-pricing-<env>` | `infra/stack.yaml` | Everything the environment runs: SSM parameter marking the environment, DynamoDB `products` table, Kinesis `events` stream, API on EC2 with its security group and role. It grows step by step. |
 
 ## Deploy
 
@@ -116,8 +116,8 @@ Every environment runs the API on its own EC2 instance:
   the detected address. No port 22.
 - **Access**: AWS Systems Manager. `aws ssm start-session` opens a shell through the AWS API,
   controlled by IAM and logged in CloudTrail. No SSH keys exist.
-- **Role**: read-only access to this environment's products table, read access to this
-  environment's jar, SSM. The AWS SDK in the API uses these credentials automatically.
+- **Role**: read-only access to this environment's products table, publishing to this
+  environment's events stream, read access to this environment's jar, SSM. The AWS SDK in the API uses these credentials automatically.
 - **Startup**: user data runs once on first boot. It installs Java 21 (Amazon Corretto) and the
   systemd service `dynamic-pricing-api`, which runs as the unprivileged user `pricingapi` with
   `APP_ENVIRONMENT`, `AWS_REGION` and `PRODUCTS_TABLE_NAME` set, and downloads the current jar
@@ -125,6 +125,9 @@ Every environment runs the API on its own EC2 instance:
 - **Readiness**: a `CreationPolicy` makes CloudFormation wait up to 10 minutes for `cfn-signal`
   from the instance, sent only after the API answers its health check. A successful deploy
   therefore means a working API; a failed start rolls the stack back.
+- **Configuration**: the API derives the table and stream names from `APP_ENVIRONMENT` and the
+  naming convention. User data runs only on first boot, so a new setting added to the systemd
+  unit would reach only new instances; derived names avoid that.
 - **Code updates**: user data does not run again, so `deploy.sh` restarts the service through
   SSM Run Command after uploading a new jar. The restart causes a few seconds of downtime;
   zero-downtime deployments would need several instances behind a load balancer.
@@ -158,9 +161,10 @@ The bootstrap stack stays between sessions. It costs close to nothing.
 ## Costs
 
 - Bootstrap: the artifacts bucket holds a few MB; the first two budgets in an account are free.
-- Environment stack: the EC2 `t3.small` instance is the main cost, roughly 0.02 USD per hour
-  while it exists (check the EC2 pricing page). An idle on-demand DynamoDB table costs only
-  storage (cents for 30 items).
+- Environment stack: two resources are charged per hour while they exist, traffic or not:
+  the EC2 `t3.small` instance and the Kinesis shard, each roughly 0.02 USD per hour (check the
+  EC2 and Kinesis pricing pages). An idle on-demand DynamoDB table costs only storage
+  (cents for 30 items).
   Point-in-time recovery, enabled only for `pr`, is charged per GB of table size.
 - The budget covers the whole account, not only this project, and only sends alerts.
   It never stops or deletes resources.
