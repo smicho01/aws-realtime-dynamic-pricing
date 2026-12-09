@@ -13,6 +13,7 @@ and change nothing until you approve it.
 - [Deploy](#deploy)
 - [Seed the product catalogue](#seed-the-product-catalogue)
 - [API on EC2](#api-on-ec2)
+- [Demand counter Lambda](#demand-counter-lambda)
 - [Destroy](#destroy)
 - [Working session routine](#working-session-routine)
 - [Costs](#costs)
@@ -52,7 +53,7 @@ Every resource name contains the environment code, for example
 | Stack | Template | Contents |
 |---|---|---|
 | `realtime-dynamic-pricing-bootstrap` | `infra/bootstrap.yaml` | Artifacts bucket (Lambda code, API jar), monthly cost budget with email alerts. Shared by all environments. |
-| `realtime-dynamic-pricing-<env>` | `infra/stack.yaml` | Everything the environment runs: SSM parameter marking the environment, DynamoDB `products` table, Kinesis `events` stream, API on EC2 with its security group and role. It grows step by step. |
+| `realtime-dynamic-pricing-<env>` | `infra/stack.yaml` | Everything the environment runs: SSM parameter marking the environment, DynamoDB `products`, `demand` and `processed-events` tables, Kinesis `events` stream, API on EC2 with its security group and role, `demand-counter` Lambda with its event source mapping and dead-letter queue. It grows step by step. |
 
 ## Deploy
 
@@ -63,6 +64,8 @@ Every resource name contains the environment code, for example
 The script runs these stages in order:
 1. bootstrap stack (plan, approve, apply),
 2. builds the API jar and uploads it to `s3://<artifacts bucket>/api/<env>/dynamic-pricing-api.jar`,
+   then builds the Lambda jar and uploads it to `lambdas/demand-counter/<checksum>.jar` when that
+   key is not there yet,
 3. detects your public IP, the only address allowed to call the API (`API_ALLOWED_CIDR` overrides it),
 4. environment stack (plan, approve, apply),
 5. seeds an empty products table (unprotected environments only),
@@ -137,6 +140,37 @@ Every environment runs the API on its own EC2 instance:
 Commands for calling the API, opening a shell and reading logs:
 [commands reference](commands.md#api-on-ec2).
 
+## Demand counter Lambda
+
+`demand-counter` reads the events stream and counts views, carts and orders per product and
+minute in the `demand` table. The pricing function will read the last 15 minutes from there.
+
+- **Runtime**: Java 21 on arm64 (Graviton), 512 MB. The jar is built from `lambdas/demand-counter`
+  with the Maven wrapper of `api/`.
+- **SnapStart**: Lambda initialises the function once when a version is published and stores a
+  snapshot; cold starts restore the snapshot instead of starting the JVM and the AWS SDK.
+  The event source mapping invokes the alias `live`, which always points to the newest version.
+  Publishing a version takes a minute or two, so the first deploy of the function is slower.
+- **When code changes**: the jar is reproducible (fixed timestamps), so the same code gives the
+  same checksum. The checksum is part of the S3 key and of the `AWS::Lambda::Version` resource:
+  new code updates the function, publishes a new version and moves the alias; unchanged code
+  shows no change in the plan.
+- **Exactly-once counting**: Kinesis delivers every record at least once, so retries can bring
+  the same event again. Each event is counted in one DynamoDB transaction: a conditional put of
+  its `eventId` into `processed-events` plus an `ADD 1` on the counter. A second delivery fails
+  the condition and changes nothing.
+- **Bad records** (invalid JSON, unknown type, missing fields) are logged as `Skipping invalid
+  record` and skipped. Retrying them would never succeed and would block the shard.
+- **DynamoDB errors** stop the batch at the failed record (`ReportBatchItemFailures`); Lambda
+  retries from that record up to 3 times. Then the batch position goes to the dead-letter queue
+  `realtime-dynamic-pricing-<env>-demand-counter-dlq` and the shard moves on.
+  `./scripts/inspect-dlq.sh <env>` shows those batches with their records.
+- **Expiry**: demand items expire 2 hours after their minute, processed event ids after
+  24 hours (the stream retention), both through DynamoDB TTL. TTL deletes within a few days of
+  expiry, not at the exact second, so readers filter on time themselves.
+- **Logs**: one JSON object per line in `/aws/lambda/realtime-dynamic-pricing-<env>-demand-counter`,
+  kept 7 days (`LogRetentionDays`). Queries are in the [commands reference](commands.md#demand-counter-lambda).
+
 ## Destroy
 
 ```bash
@@ -160,11 +194,15 @@ The bootstrap stack stays between sessions. It costs close to nothing.
 
 ## Costs
 
-- Bootstrap: the artifacts bucket holds a few MB; the first two budgets in an account are free.
+- Bootstrap: the artifacts bucket holds the jars, tens of MB (cents per month); the first two
+  budgets in an account are free.
 - Environment stack: two resources are charged per hour while they exist, traffic or not:
   the EC2 `t3.small` instance and the Kinesis shard, each roughly 0.02 USD per hour (check the
   EC2 and Kinesis pricing pages). An idle on-demand DynamoDB table costs only storage
   (cents for 30 items).
   Point-in-time recovery, enabled only for `pr`, is charged per GB of table size.
+- Pay per use, cents at demo traffic: Lambda invocations and duration (within the free tier),
+  DynamoDB writes (each counted event is a transaction of two writes, and transactions cost
+  double), SQS messages. The Lambda polls the stream at no extra charge.
 - The budget covers the whole account, not only this project, and only sends alerts.
   It never stops or deletes resources.

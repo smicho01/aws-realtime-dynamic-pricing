@@ -7,7 +7,8 @@
 # replacements in red, and executes the change set only after approval.
 # Stacks without changes are skipped.
 #
-# Between the two stacks it builds the API jar and uploads it to the artifacts bucket.
+# Between the two stacks it builds the API jar and the Lambda jar and uploads them to the
+# artifacts bucket.
 # After the environment stack it seeds an empty products table and, when the API instance
 # already existed, restarts the API through SSM so it loads the new jar.
 #
@@ -24,7 +25,7 @@ set -euo pipefail
 # shellcheck source=lib/common.sh
 source "$(dirname "$0")/lib/common.sh"
 
-require_tools aws jq curl
+require_tools aws jq curl openssl shasum
 
 usage() {
   echo "Usage: $0 <environment> [--auto-approve]"
@@ -209,6 +210,23 @@ API_JAR_KEY="api/${ENVIRONMENT}/dynamic-pricing-api.jar"
 info "Uploading ${API_JAR} to s3://${ARTIFACTS_BUCKET}/${API_JAR_KEY}"
 aws s3 cp "$API_JAR" "s3://${ARTIFACTS_BUCKET}/${API_JAR_KEY}" --region "$REGION" --only-show-errors
 
+# The Lambda jar is built reproducibly (fixed timestamps), so the same code gives the same
+# checksum. The S3 key contains the checksum: unchanged code keeps the key, CloudFormation sees
+# no change and the function is not touched. CodeSha256 publishes a new version (and a new
+# SnapStart snapshot) only when the code really changed.
+info "Building the demand-counter Lambda jar"
+api/mvnw -q -f lambdas/demand-counter/pom.xml -DskipTests clean package
+DEMAND_COUNTER_JAR=lambdas/demand-counter/target/demand-counter.jar
+DEMAND_COUNTER_SHA256=$(openssl dgst -sha256 -binary "$DEMAND_COUNTER_JAR" | openssl base64)
+DEMAND_COUNTER_KEY="lambdas/demand-counter/$(shasum -a 256 "$DEMAND_COUNTER_JAR" | cut -c1-16).jar"
+
+if aws s3api head-object --bucket "$ARTIFACTS_BUCKET" --key "$DEMAND_COUNTER_KEY" --region "$REGION" > /dev/null 2>&1; then
+  info "Lambda jar unchanged: s3://${ARTIFACTS_BUCKET}/${DEMAND_COUNTER_KEY}"
+else
+  info "Uploading ${DEMAND_COUNTER_JAR} to s3://${ARTIFACTS_BUCKET}/${DEMAND_COUNTER_KEY}"
+  aws s3 cp "$DEMAND_COUNTER_JAR" "s3://${ARTIFACTS_BUCKET}/${DEMAND_COUNTER_KEY}" --region "$REGION" --only-show-errors
+fi
+
 # The API is reachable only from one address. API_ALLOWED_CIDR overrides the
 # detected public IP, so the address never has to be stored in the repository.
 if [[ -n "${API_ALLOWED_CIDR:-}" ]]; then
@@ -223,7 +241,12 @@ MAIN_PARAMETERS=()
 while IFS= read -r parameter; do
   MAIN_PARAMETERS+=("$parameter")
 done < <(environment_parameters)
-MAIN_PARAMETERS+=("ArtifactsBucketName=${ARTIFACTS_BUCKET}" "ApiAllowedCidr=${ALLOWED_CIDR}")
+MAIN_PARAMETERS+=(
+  "ArtifactsBucketName=${ARTIFACTS_BUCKET}"
+  "ApiAllowedCidr=${ALLOWED_CIDR}"
+  "DemandCounterCodeKey=${DEMAND_COUNTER_KEY}"
+  "DemandCounterCodeSha256=${DEMAND_COUNTER_SHA256}"
+)
 
 # Instance id before the deploy. Empty when the instance does not exist yet.
 INSTANCE_BEFORE=$(stack_output "$MAIN_STACK" ApiInstanceId)

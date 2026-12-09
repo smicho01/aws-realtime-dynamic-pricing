@@ -28,7 +28,7 @@ Parameters:
     Description: How long records stay in the stream. Above 24 hours costs extra.
   ArtifactsBucketName:
     Type: String
-    Description: Bucket from the bootstrap stack holding the API jar under api/<environment>/.
+    Description: Bucket from the bootstrap stack holding the API jar (api/<environment>/) and the Lambda jars (lambdas/).
   ApiAllowedCidr:
     Type: String
     AllowedPattern: "^([0-9]{1,3}\\.){3}[0-9]{1,3}/([0-9]|[1-2][0-9]|3[0-2])$"
@@ -43,6 +43,17 @@ Parameters:
     Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
     Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
     Description: Latest Amazon Linux 2023 AMI, resolved from the public SSM parameter at deploy time.
+  DemandCounterCodeKey:
+    Type: String
+    Description: S3 key of the demand-counter jar in the artifacts bucket. Named after the jar checksum, so new code means a new key.
+  DemandCounterCodeSha256:
+    Type: String
+    Description: Base64 SHA-256 of the demand-counter jar. A new value publishes a new Lambda version.
+  LogRetentionDays:
+    Type: Number
+    Default: 7
+    AllowedValues: [1, 3, 5, 7, 14, 30]
+    Description: Retention of the Lambda log groups.
 
 Conditions:
   ShouldProtectData: !Equals [!Ref ProtectData, "true"]
@@ -209,6 +220,166 @@ Resources:
           curl -sf http://localhost:8080/actuator/health
           signal 0
 
+  # Demand per product and minute: views, carts and orders counted by the demand-counter
+  # function. Sort key "minute" (2026-12-09T17:22) lets the pricing function read the last
+  # N minutes of one product with a single Query. Items expire after 2 hours through TTL:
+  # pricing only looks at recent demand, and the full history lives in the data lake later.
+  DemandTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub ${ProjectName}-${Environment}-demand
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: productId
+          AttributeType: S
+        - AttributeName: minute
+          AttributeType: S
+      KeySchema:
+        - AttributeName: productId
+          KeyType: HASH
+        - AttributeName: minute
+          KeyType: RANGE
+      TimeToLiveSpecification:
+        AttributeName: expiresAt
+        Enabled: true
+      DeletionProtectionEnabled: !If [ShouldProtectData, true, false]
+
+  # Ids of events already counted, for idempotency: Kinesis delivers at least once, so the
+  # same event can arrive twice. Kept 24 hours, the retention of the stream, so a redelivery
+  # can never outlive its id. Derived data, so no point-in-time recovery even in prod.
+  ProcessedEventsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub ${ProjectName}-${Environment}-processed-events
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: eventId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: eventId
+          KeyType: HASH
+      TimeToLiveSpecification:
+        AttributeName: expiresAt
+        Enabled: true
+
+  # Batches the demand-counter could not process after all retries. For a Kinesis source the
+  # message holds the batch position (shard, first and last sequence number), not the records;
+  # scripts/inspect-dlq.sh reads the records back from the stream. Kept 14 days, the maximum.
+  DemandCounterDeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub ${ProjectName}-${Environment}-demand-counter-dlq
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+
+  # Execution role of the demand-counter. The managed policy lets Lambda read the stream and
+  # write logs; the inline policy allows exactly the two writes of the counting transaction
+  # and sending failed batches to the dead-letter queue.
+  DemandCounterRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaKinesisExecutionRole
+      Policies:
+        - PolicyName: count-demand-once
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: dynamodb:PutItem
+                Resource: !GetAtt ProcessedEventsTable.Arn
+              - Effect: Allow
+                Action: dynamodb:UpdateItem
+                Resource: !GetAtt DemandTable.Arn
+              - Effect: Allow
+                Action: sqs:SendMessage
+                Resource: !GetAtt DemandCounterDeadLetterQueue.Arn
+
+  # Created up front so the stack manages retention and deletes the logs with the environment.
+  DemandCounterLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${ProjectName}-${Environment}-demand-counter
+      RetentionInDays: !Ref LogRetentionDays
+
+  # Java 21 on Graviton (arm64, about 20% cheaper than x86). 512 MB because Lambda gives CPU
+  # in proportion to memory, and the JVM needs CPU to warm up. SnapStart snapshots the
+  # initialised function when a version is published, so cold starts skip JVM and SDK setup.
+  # SnapStart for Java is free of charge.
+  DemandCounterFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: DemandCounterLogGroup
+    Properties:
+      FunctionName: !Sub ${ProjectName}-${Environment}-demand-counter
+      Description: !Sub Counts shopper demand per product and minute from the events stream (${Environment}).
+      Runtime: java21
+      Architectures: [arm64]
+      Handler: com.severinu.dynamicpricing.demand.DemandCounterHandler::handleRequest
+      Code:
+        S3Bucket: !Ref ArtifactsBucketName
+        S3Key: !Ref DemandCounterCodeKey
+      Role: !GetAtt DemandCounterRole.Arn
+      MemorySize: 512
+      Timeout: 60
+      SnapStart:
+        ApplyOn: PublishedVersions
+      Environment:
+        Variables:
+          DEMAND_TABLE_NAME: !Ref DemandTable
+          PROCESSED_EVENTS_TABLE_NAME: !Ref ProcessedEventsTable
+
+  # SnapStart works only on published versions. CodeSha256 must match the deployed jar, and a
+  # new value replaces this resource, which publishes a new version: new code, new snapshot.
+  # A change of environment variables alone does not publish a version; change the code or
+  # this resource to roll it out.
+  DemandCounterVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref DemandCounterFunction
+      CodeSha256: !Ref DemandCounterCodeSha256
+      Description: !Sub Code ${DemandCounterCodeKey}
+
+  # Stable name for the current version. The event source mapping invokes the alias, so a
+  # deploy only moves the alias and the mapping keeps its position in the stream.
+  DemandCounterAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref DemandCounterFunction
+      FunctionVersion: !GetAtt DemandCounterVersion.Version
+      Name: live
+
+  # Lambda polls the stream and invokes the function with batches of up to 100 records from
+  # one shard, in order, at most 1 second after the first record arrives.
+  # - ReportBatchItemFailures: the function names the first failed record, and only the
+  #   records from that one on are retried.
+  # - BisectBatchOnFunctionError: when the function itself crashes, the batch is split in
+  #   halves to isolate the bad record.
+  # - After 3 retries, or for records older than 1 hour, the batch position goes to the
+  #   dead-letter queue and the shard moves on, so one bad batch never blocks it.
+  # - LATEST: a new environment starts counting from now, not from old records.
+  DemandCounterEventSourceMapping:
+    Type: AWS::Lambda::EventSourceMapping
+    Properties:
+      EventSourceArn: !GetAtt EventsStream.Arn
+      FunctionName: !Ref DemandCounterAlias
+      StartingPosition: LATEST
+      BatchSize: 100
+      MaximumBatchingWindowInSeconds: 1
+      FunctionResponseTypes: [ReportBatchItemFailures]
+      BisectBatchOnFunctionError: true
+      MaximumRetryAttempts: 3
+      MaximumRecordAgeInSeconds: 3600
+      DestinationConfig:
+        OnFailure:
+          Destination: !GetAtt DemandCounterDeadLetterQueue.Arn
+
 Outputs:
   Environment:
     Value: !Ref Environment
@@ -224,3 +395,13 @@ Outputs:
     Value: !Sub http://${ApiInstance.PublicIp}:8080
   ApiInstanceId:
     Value: !Ref ApiInstance
+  DemandTableName:
+    Value: !Ref DemandTable
+  ProcessedEventsTableName:
+    Value: !Ref ProcessedEventsTable
+  DemandCounterFunctionName:
+    Value: !Ref DemandCounterFunction
+  DemandCounterVersion:
+    Value: !GetAtt DemandCounterVersion.Version
+  DemandCounterDeadLetterQueueUrl:
+    Value: !Ref DemandCounterDeadLetterQueue
