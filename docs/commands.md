@@ -21,6 +21,7 @@ export BOOTSTRAP_STACK=realtime-dynamic-pricing-bootstrap
 - [Budgets](#budgets)
 - [SSM Parameter Store](#ssm-parameter-store)
 - [DynamoDB](#dynamodb)
+- [Kinesis Data Stream](#kinesis-data-stream)
 - [Spring Boot API](#spring-boot-api)
 - [API on EC2](#api-on-ec2)
 - [Script checks](#script-checks)
@@ -158,6 +159,49 @@ Useful later to test the low-stock pricing rule.
 ./scripts/seed-products.sh "$ENV"
 ```
 
+## Kinesis Data Stream
+
+```bash
+export STREAM=realtime-dynamic-pricing-${ENV}-events
+```
+
+### Check stream status
+
+```bash
+aws kinesis describe-stream-summary --stream-name "$STREAM" \
+  --query "StreamDescriptionSummary.[StreamStatus, OpenShardCount, RetentionPeriodHours]" --output table
+```
+
+### Read everything in the stream
+
+```bash
+./scripts/read-stream.sh "$ENV"
+```
+
+Prints every record of the first shard, decoded, from the oldest one still retained. A single
+`GetRecords` call can return only part of a shard (or nothing at all), so the script follows
+`NextShardIterator` until `MillisBehindLatest` is 0.
+
+### Count events by type and product
+
+```bash
+./scripts/read-stream.sh "$ENV" | jq -s 'group_by(.type) | map({type: .[0].type, count: length})'
+./scripts/read-stream.sh "$ENV" | jq -s 'group_by(.productId) | map({productId: .[0].productId, count: length}) | sort_by(-.count)'
+```
+
+`jq -s` (slurp) reads all lines into one array first, so they can be grouped.
+
+### Send a record directly, bypassing the API
+
+```bash
+aws kinesis put-record --stream-name "$STREAM" --partition-key p-001 \
+  --cli-binary-format raw-in-base64-out \
+  --data '{"schemaVersion":1,"eventId":"00000000-0000-0000-0000-000000000001","type":"view","productId":"p-001","sessionId":"s-cli","occurredAt":"2026-12-09T17:00:00Z","receivedAt":"2026-12-09T17:00:00Z"}'
+```
+
+`--cli-binary-format raw-in-base64-out` lets you pass plain JSON; without it AWS CLI v2 expects
+base64. Useful later to send malformed records and test how consumers handle them.
+
 ## Spring Boot API
 
 All commands run from `api/`.
@@ -177,19 +221,21 @@ Compiles, runs unit tests and builds `target/dynamic-pricing-api-<version>.jar`.
 ```
 
 Uses your local AWS credentials (the same as the AWS CLI) and reads
-`realtime-dynamic-pricing-np-products`. The startup log shows what it targets:
+`realtime-dynamic-pricing-np-products` and `realtime-dynamic-pricing-np-events`. The startup
+log shows what it targets:
 
 ```
-Version: 0.1.0-SNAPSHOT | Environment: np | Products table: realtime-dynamic-pricing-np-products | region: eu-west-2
+Version: 0.2.0-SNAPSHOT | Environment: np | Products table: realtime-dynamic-pricing-np-products | Events stream: realtime-dynamic-pricing-np-events | region: eu-west-2
 ```
 
 ### Override configuration with environment variables
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `APP_ENVIRONMENT` | `np` | Environment code; also selects the table name |
-| `AWS_REGION` | `eu-west-2` | Region of the tables |
+| `APP_ENVIRONMENT` | `np` | Environment code; also selects the table and stream names |
+| `AWS_REGION` | `eu-west-2` | Region of the table and stream |
 | `PRODUCTS_TABLE_NAME` | `realtime-dynamic-pricing-<env>-products` | Explicit table name |
+| `EVENTS_STREAM_NAME` | `realtime-dynamic-pricing-<env>-events` | Explicit stream name |
 
 ```bash
 APP_ENVIRONMENT=pr ./mvnw spring-boot:run
@@ -204,8 +250,24 @@ curl -s -i localhost:8080/products/p-999                    # 404, application/p
 curl -s localhost:8080/actuator/health                      # {"status":"UP",...}
 ```
 
-The same requests are in `api/http/products.http` for the IntelliJ HTTP client
-(environment `local`).
+### Send shopper events
+
+The body is a JSON array of 1 to 500 events. `uuidgen` creates the event id, which the client
+owns: resending the same event keeps the id, so consumers can skip the duplicate.
+
+```bash
+curl -s -X POST localhost:8080/events -H 'Content-Type: application/json' -d "[
+  {\"eventId\": \"$(uuidgen)\", \"type\": \"view\", \"productId\": \"p-007\",
+   \"sessionId\": \"s-curl\", \"occurredAt\": \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}
+]"
+```
+
+Responses: `202` with `{"requested":1,"succeeded":1,"failed":0,"retried":0}` when every event is
+in the stream, `400` with a problem detail for an invalid batch, `503` when some events were
+still rejected after retries (resend the whole batch).
+
+The same requests are in `api/http/products.http` and `api/http/events.http` for the IntelliJ
+HTTP client (environment `local`).
 
 ## API on EC2
 

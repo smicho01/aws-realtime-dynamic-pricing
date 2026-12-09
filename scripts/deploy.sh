@@ -197,7 +197,8 @@ ARTIFACTS_BUCKET=$(stack_output "$BOOTSTRAP_STACK" ArtifactsBucketName)
 # The jar goes to S3 before the environment stack is deployed: a new instance downloads it
 # on first boot, and CloudFormation waits until that instance reports a healthy API.
 info "Building the API jar"
-(cd api && ./mvnw -q -DskipTests package)
+# clean: a jar left over from an older version must never be the one that gets uploaded.
+(cd api && ./mvnw -q -DskipTests clean package)
 API_JAR=$(find api/target -maxdepth 1 -name '*.jar' ! -name '*-plain.jar' | head -n 1)
 if [[ -z "$API_JAR" ]]; then
   error "No jar found in api/target after the build."

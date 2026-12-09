@@ -8,8 +8,8 @@ import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
 
 /**
- * Logs the application version, target environment and products table once the
- * application has started.
+ * Logs the application version, target environment, products table and events stream once
+ * the application has started.
  *
  * <p>The environment is selected with the APP_ENVIRONMENT variable rather than Spring
  * profiles, so the same jar runs anywhere and the runtime decides which data it uses.
@@ -24,18 +24,22 @@ public class StartupInfoLogger {
     private final String environment;
     private final String version;
     private final DynamoDbProperties dynamoDbProperties;
+    private final KinesisProperties kinesisProperties;
 
     public StartupInfoLogger(@Value("${app.environment}") String environment,
                              @Value("${app.version}") String version,
-                             DynamoDbProperties dynamoDbProperties) {
+                             DynamoDbProperties dynamoDbProperties,
+                             KinesisProperties kinesisProperties) {
         this.environment = environment;
         this.version = version;
         this.dynamoDbProperties = dynamoDbProperties;
+        this.kinesisProperties = kinesisProperties;
     }
 
     @EventListener(ApplicationReadyEvent.class)
     public void logTarget() {
-        log.info("Version: {} | Environment: {} | Products table: {} | region: {}",
-                version, environment, dynamoDbProperties.productsTable(), dynamoDbProperties.region());
+        log.info("Version: {} | Environment: {} | Products table: {} | Events stream: {} | region: {}",
+                version, environment, dynamoDbProperties.productsTable(),
+                kinesisProperties.streamName(), dynamoDbProperties.region());
     }
 }

@@ -15,6 +15,17 @@ Parameters:
     Default: "false"
     AllowedValues: ["true", "false"]
     Description: Turns on deletion protection and point-in-time recovery for tables. True for prod.
+  ShardCount:
+    Type: Number
+    Default: 1
+    MinValue: 1
+    Description: Number of shards in the events stream. Each shard accepts 1 MB/s or 1000 records/s.
+  StreamRetentionHours:
+    Type: Number
+    Default: 24
+    MinValue: 24
+    MaxValue: 8760
+    Description: How long records stay in the stream. Above 24 hours costs extra.
   ArtifactsBucketName:
     Type: String
     Description: Bucket from the bootstrap stack holding the API jar under api/<environment>/.
@@ -66,6 +77,18 @@ Resources:
       PointInTimeRecoverySpecification:
         PointInTimeRecoveryEnabled: !If [ShouldProtectData, true, false]
 
+  # Stream of shopper events (view, cart, order) from the API, and later of price_changed
+  # events from the pricing function. The partition key is the product id.
+  # Provisioned mode with one shard: cheapest for a demo, charged per shard hour.
+  EventsStream:
+    Type: AWS::Kinesis::Stream
+    Properties:
+      Name: !Sub ${ProjectName}-${Environment}-events
+      ShardCount: !Ref ShardCount
+      RetentionPeriodHours: !Ref StreamRetentionHours
+      StreamModeDetails:
+        StreamMode: PROVISIONED
+
   # Firewall of the API instance: only port 8080, only from ApiAllowedCidr.
   # No port 22: shell access goes through SSM Session Manager instead of SSH.
   ApiSecurityGroup:
@@ -79,10 +102,10 @@ Resources:
           CidrIp: !Ref ApiAllowedCidr
           Description: API access
 
-  # Role of the API instance: read this environment's products table, read this
-  # environment's jar, and be managed through SSM. The AWS SDK in the API picks these
-  # credentials up automatically, so no access keys exist anywhere. Read-only on purpose:
-  # only the pricing function will ever change prices.
+  # Role of the API instance: read this environment's products table, publish to this
+  # environment's events stream, read this environment's jar, and be managed through SSM.
+  # The AWS SDK in the API picks these credentials up automatically, so no access keys exist
+  # anywhere. Read-only on the table on purpose: only the pricing function changes prices.
   ApiRole:
     Type: AWS::IAM::Role
     Properties:
@@ -96,7 +119,7 @@ Resources:
       ManagedPolicyArns:
         - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
       Policies:
-        - PolicyName: read-products-read-jar
+        - PolicyName: read-products-publish-events-read-jar
           PolicyDocument:
             Version: "2012-10-17"
             Statement:
@@ -106,6 +129,12 @@ Resources:
                   - dynamodb:Query
                   - dynamodb:Scan
                 Resource: !GetAtt ProductsTable.Arn
+              - Effect: Allow
+                Action:
+                  - kinesis:PutRecord
+                  - kinesis:PutRecords
+                  - kinesis:DescribeStreamSummary
+                Resource: !GetAtt EventsStream.Arn
               - Effect: Allow
                 Action: s3:GetObject
                 Resource: !Sub arn:aws:s3:::${ArtifactsBucketName}/api/${Environment}/*
@@ -187,6 +216,10 @@ Outputs:
     Value: !Ref EnvironmentMarker
   ProductsTableName:
     Value: !Ref ProductsTable
+  EventsStreamName:
+    Value: !Ref EventsStream
+  EventsStreamArn:
+    Value: !GetAtt EventsStream.Arn
   ApiUrl:
     Value: !Sub http://${ApiInstance.PublicIp}:8080
   ApiInstanceId:

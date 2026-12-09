@@ -2,13 +2,17 @@
   "np": {
     "protected": false,
     "parameters": {
-      "ProtectData": "false"
+      "ProtectData": "false",
+      "ShardCount": 1,
+      "StreamRetentionHours": 24
     }
   },
   "pr": {
     "protected": true,
     "parameters": {
-      "ProtectData": "true"
+      "ProtectData": "true",
+      "ShardCount": 1,
+      "StreamRetentionHours": 24
     }
   }
 }
