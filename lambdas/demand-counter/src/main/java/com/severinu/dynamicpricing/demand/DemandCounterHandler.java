@@ -10,6 +10,7 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.charset.StandardCharsets;
@@ -25,6 +26,8 @@ import java.util.Optional;
  * <ul>
  *   <li>A record that is not a valid shopper event (a poison pill) is logged and skipped.
  *       Retrying it would fail forever and block the shard.</li>
+ *   <li>A {@code price_changed} event, written to the same stream by the pricing function, is
+ *       ignored: prices are not demand. Counting it would also feed the pricing back into itself.</li>
  *   <li>A duplicate event is skipped; the transaction in {@link DemandCounter} detects it.</li>
  *   <li>A DynamoDB failure (throttling, outage) stops the batch and reports the sequence number
  *       of the failed record. Lambda then retries from that record, so earlier records are not
@@ -40,6 +43,8 @@ public class DemandCounterHandler implements RequestHandler<KinesisEvent, Stream
     private static final JsonMapper JSON = JsonMapper.builder()
             .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
             .build();
+
+    private static final String PRICE_CHANGED = "price_changed";
 
     private final DemandCounter demandCounter;
 
@@ -63,10 +68,21 @@ public class DemandCounterHandler implements RequestHandler<KinesisEvent, Stream
         int counted = 0;
         int duplicates = 0;
         int skipped = 0;
+        int ignored = 0;
 
         for (KinesisEvent.KinesisEventRecord record : event.getRecords()) {
             String sequenceNumber = record.getKinesis().getSequenceNumber();
-            Optional<ShopperEventRecord> shopperEvent = parse(record);
+            String data = StandardCharsets.UTF_8.decode(record.getKinesis().getData().duplicate()).toString();
+            Optional<JsonNode> json = readJson(record, data);
+            if (json.isEmpty()) {
+                skipped++;
+                continue;
+            }
+            if (PRICE_CHANGED.equals(json.get().path("type").asString(""))) {
+                ignored++;
+                continue;
+            }
+            Optional<ShopperEventRecord> shopperEvent = toShopperEvent(record, json.get(), data);
             if (shopperEvent.isEmpty()) {
                 skipped++;
                 continue;
@@ -83,19 +99,28 @@ public class DemandCounterHandler implements RequestHandler<KinesisEvent, Stream
                         "eventId", shopperEvent.get().eventId(),
                         "error", e.getClass().getSimpleName(),
                         "reason", e.getMessage());
-                logSummary(event, counted, duplicates, skipped, 1);
+                logSummary(event, counted, duplicates, skipped, ignored, 1);
                 return failedFrom(sequenceNumber);
             }
         }
 
-        logSummary(event, counted, duplicates, skipped, 0);
+        logSummary(event, counted, duplicates, skipped, ignored, 0);
         return new StreamsEventResponse();
     }
 
-    private static Optional<ShopperEventRecord> parse(KinesisEvent.KinesisEventRecord record) {
-        String data = StandardCharsets.UTF_8.decode(record.getKinesis().getData().duplicate()).toString();
+    private static Optional<JsonNode> readJson(KinesisEvent.KinesisEventRecord record, String data) {
         try {
-            ShopperEventRecord shopperEvent = JSON.readValue(data, ShopperEventRecord.class);
+            return Optional.of(JSON.readTree(data));
+        } catch (JacksonException e) {
+            logPoisonPill(record, e.getOriginalMessage(), data);
+            return Optional.empty();
+        }
+    }
+
+    private static Optional<ShopperEventRecord> toShopperEvent(
+            KinesisEvent.KinesisEventRecord record, JsonNode json, String data) {
+        try {
+            ShopperEventRecord shopperEvent = JSON.treeToValue(json, ShopperEventRecord.class);
             if (shopperEvent != null && shopperEvent.isComplete()) {
                 return Optional.of(shopperEvent);
             }
@@ -114,12 +139,14 @@ public class DemandCounterHandler implements RequestHandler<KinesisEvent, Stream
                 "data", data.length() > 500 ? data.substring(0, 500) : data);
     }
 
-    private static void logSummary(KinesisEvent event, int counted, int duplicates, int skipped, int failed) {
+    private static void logSummary(KinesisEvent event, int counted, int duplicates, int skipped, int ignored,
+                                   int failed) {
         JsonLog.info("Batch processed",
                 "records", event.getRecords().size(),
                 "counted", counted,
                 "duplicates", duplicates,
                 "skipped", skipped,
+                "ignored", ignored,
                 "failed", failed);
     }
 

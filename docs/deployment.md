@@ -14,6 +14,7 @@ and change nothing until you approve it.
 - [Seed the product catalogue](#seed-the-product-catalogue)
 - [API on EC2](#api-on-ec2)
 - [Demand counter Lambda](#demand-counter-lambda)
+- [Pricing Lambda](#pricing-lambda)
 - [Destroy](#destroy)
 - [Working session routine](#working-session-routine)
 - [Costs](#costs)
@@ -22,7 +23,7 @@ and change nothing until you approve it.
 
 - AWS CLI v2 with credentials for the target account (`aws sts get-caller-identity` works).
 - `jq`.
-- Java 21 (the deploy builds the API jar with `api/mvnw`).
+- Java 21 (the deploy builds the API and the Lambdas with the Maven wrapper in the repository root).
 - Region: `eu-west-2` by default. `AWS_REGION` overrides it.
 - `BUDGET_ALERT_EMAIL` exported in your shell. The bootstrap stack creates a monthly cost
   budget that emails this address. It is read from the environment so it never lands in the
@@ -53,7 +54,7 @@ Every resource name contains the environment code, for example
 | Stack | Template | Contents |
 |---|---|---|
 | `realtime-dynamic-pricing-bootstrap` | `infra/bootstrap.yaml` | Artifacts bucket (Lambda code, API jar), monthly cost budget with email alerts. Shared by all environments. |
-| `realtime-dynamic-pricing-<env>` | `infra/stack.yaml` | Everything the environment runs: SSM parameter marking the environment, DynamoDB `products`, `demand` and `processed-events` tables, Kinesis `events` stream, API on EC2 with its security group and role, `demand-counter` Lambda with its event source mapping and dead-letter queue. It grows step by step. |
+| `realtime-dynamic-pricing-<env>` | `infra/stack.yaml` | Everything the environment runs: SSM parameter marking the environment, DynamoDB `products`, `demand` and `processed-events` tables, Kinesis `events` stream, API on EC2 with its security group and role, `demand-counter` Lambda with its event source mapping and dead-letter queue, `pricing` Lambda with its schedule. It grows step by step. |
 
 ## Deploy
 
@@ -63,9 +64,9 @@ Every resource name contains the environment code, for example
 
 The script runs these stages in order:
 1. bootstrap stack (plan, approve, apply),
-2. builds the API jar and uploads it to `s3://<artifacts bucket>/api/<env>/dynamic-pricing-api.jar`,
-   then builds the Lambda jar and uploads it to `lambdas/demand-counter/<checksum>.jar` when that
-   key is not there yet,
+2. builds every module from the repository root (`./mvnw package`), uploads the API jar to
+   `s3://<artifacts bucket>/api/<env>/dynamic-pricing-api.jar` and each Lambda jar to
+   `lambdas/<name>/<checksum>.jar` when that key is not there yet,
 3. detects your public IP, the only address allowed to call the API (`API_ALLOWED_CIDR` overrides it),
 4. environment stack (plan, approve, apply),
 5. seeds an empty products table (unprotected environments only),
@@ -143,10 +144,10 @@ Commands for calling the API, opening a shell and reading logs:
 ## Demand counter Lambda
 
 `demand-counter` reads the events stream and counts views, carts and orders per product and
-minute in the `demand` table. The pricing function will read the last 15 minutes from there.
+minute in the `demand` table. The pricing function reads the last 15 minutes from there.
 
 - **Runtime**: Java 21 on arm64 (Graviton), 512 MB. The jar is built from `lambdas/demand-counter`
-  with the Maven wrapper of `api/`.
+  by the root build (`./mvnw package`).
 - **SnapStart**: Lambda initialises the function once when a version is published and stores a
   snapshot; cold starts restore the snapshot instead of starting the JVM and the AWS SDK.
   The event source mapping invokes the alias `live`, which always points to the newest version.
@@ -161,6 +162,11 @@ minute in the `demand` table. The pricing function will read the last 15 minutes
   the condition and changes nothing.
 - **Bad records** (invalid JSON, unknown type, missing fields) are logged as `Skipping invalid
   record` and skipped. Retrying them would never succeed and would block the shard.
+- **`price_changed` events** from the pricing function share the stream. They are ignored
+  (`ignored` in the batch summary): a price is not demand, and counting it would feed pricing
+  back into itself. This is done in code rather than with an event source mapping filter,
+  because a filter on the record data also drops records that are not valid JSON, without a
+  trace, and bad records should stay visible in the logs.
 - **DynamoDB errors** stop the batch at the failed record (`ReportBatchItemFailures`); Lambda
   retries from that record up to 3 times. Then the batch position goes to the dead-letter queue
   `realtime-dynamic-pricing-<env>-demand-counter-dlq` and the shard moves on.
@@ -170,6 +176,40 @@ minute in the `demand` table. The pricing function will read the last 15 minutes
   expiry, not at the exact second, so readers filter on time themselves.
 - **Logs**: one JSON object per line in `/aws/lambda/realtime-dynamic-pricing-<env>-demand-counter`,
   kept 7 days (`LogRetentionDays`). Queries are in the [commands reference](commands.md#demand-counter-lambda).
+
+## Pricing Lambda
+
+`pricing` runs every minute and sets the price of every product from its demand over the last
+15 minutes. The rules live in `pricing-core` (see [README](../README.md#the-business-story)):
+target price from demand relative to the product's baseline, at most 5 % per change, one
+change per 10 minutes, always between 90 % and 130 % of the base price.
+
+- **Trigger**: an EventBridge Scheduler schedule, `rate(1 minute)`. It is only a timer. A
+  schedule instead of the stream, because when demand stops, no events arrive, and a function
+  triggered by events would never bring the price back down.
+- **One run**: scan the products table, query the demand of each product (current minute plus
+  the 14 before), decide, and for each change write the new price and publish a `price_changed`
+  event to the events stream (partition key `productId`). The event carries old and new price,
+  target, demand score, baseline and the reason in one sentence.
+- **Optimistic locking**: each product has a `version` number. A price update is written only if
+  the version is still the one that was read, and increments it. If two runs overlap, or
+  anything else changes the product in between, the later write is rejected (logged as
+  `Product changed during the run`) instead of overwriting the other change.
+- **Cooldown**: measured from `lastPriceChangeAt`, which only the pricing function writes. Seeded
+  products have none, so they can change at once. `priceUpdatedAt`, shown by the API, is set
+  at the same time.
+- **Known gap**: the price update and the stream put are two writes. The SDK retries a failed
+  put; if it still fails, the price has changed but the audit trail misses that event. The run
+  then logs `Price change not published` and ends as a Lambda error. An outbox through DynamoDB
+  Streams would close the gap (see the plan, later upgrades).
+- **Errors**: a failure on one product is logged, the run continues with the next product and
+  ends as a Lambda error. Failed runs are not retried (`MaximumRetryAttempts: 0` on the schedule
+  and on asynchronous invocation): a retry would use stale demand, and the next run starts within
+  a minute.
+- **Versions and SnapStart**: same as the demand counter. The schedule invokes the alias `live`.
+- **Logs**: `/aws/lambda/realtime-dynamic-pricing-<env>-pricing`. One `Price changed` line per change
+  and one `Pricing run finished` line per run. Queries are in the
+  [commands reference](commands.md#pricing-lambda).
 
 ## Destroy
 
@@ -201,8 +241,10 @@ The bootstrap stack stays between sessions. It costs close to nothing.
   EC2 and Kinesis pricing pages). An idle on-demand DynamoDB table costs only storage
   (cents for 30 items).
   Point-in-time recovery, enabled only for `pr`, is charged per GB of table size.
-- Pay per use, cents at demo traffic: Lambda invocations and duration (within the free tier),
-  DynamoDB writes (each counted event is a transaction of two writes, and transactions cost
-  double), SQS messages. The Lambda polls the stream at no extra charge.
+- Pay per use, cents at demo traffic: Lambda invocations and duration (within the free tier;
+  the pricing schedule adds 1,440 invocations a day), EventBridge Scheduler (14 million
+  invocations a month free), DynamoDB reads and writes (each counted event is a transaction of
+  two writes, and transactions cost double; each pricing run reads the catalogue and 30 demand
+  queries), SQS messages. Lambda polls the stream at no extra charge.
 - The budget covers the whole account, not only this project, and only sends alerts.
   It never stops or deletes resources.

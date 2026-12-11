@@ -7,8 +7,8 @@
 # replacements in red, and executes the change set only after approval.
 # Stacks without changes are skipped.
 #
-# Between the two stacks it builds the API jar and the Lambda jar and uploads them to the
-# artifacts bucket.
+# Between the two stacks it builds every module from the repository root (API and Lambdas)
+# and uploads the jars to the artifacts bucket.
 # After the environment stack it seeds an empty products table and, when the API instance
 # already existed, restarts the API through SSM so it loads the new jar.
 #
@@ -195,11 +195,14 @@ deploy_stack "$BOOTSTRAP_STACK" infra/bootstrap.yaml false shared \
 
 ARTIFACTS_BUCKET=$(stack_output "$BOOTSTRAP_STACK" ArtifactsBucketName)
 
-# The jar goes to S3 before the environment stack is deployed: a new instance downloads it
-# on first boot, and CloudFormation waits until that instance reports a healthy API.
-info "Building the API jar"
+# One build from the repository root builds every module in the right order: pricing-core
+# first, because the pricing Lambda includes it. Tests run in ./mvnw verify, not here.
 # clean: a jar left over from an older version must never be the one that gets uploaded.
-(cd api && ./mvnw -q -DskipTests clean package)
+info "Building the API and the Lambda jars"
+./mvnw -q -DskipTests clean package
+
+# The API jar goes to S3 before the environment stack is deployed: a new instance downloads it
+# on first boot, and CloudFormation waits until that instance reports a healthy API.
 API_JAR=$(find api/target -maxdepth 1 -name '*.jar' ! -name '*-plain.jar' | head -n 1)
 if [[ -z "$API_JAR" ]]; then
   error "No jar found in api/target after the build."
@@ -210,22 +213,36 @@ API_JAR_KEY="api/${ENVIRONMENT}/dynamic-pricing-api.jar"
 info "Uploading ${API_JAR} to s3://${ARTIFACTS_BUCKET}/${API_JAR_KEY}"
 aws s3 cp "$API_JAR" "s3://${ARTIFACTS_BUCKET}/${API_JAR_KEY}" --region "$REGION" --only-show-errors
 
-# The Lambda jar is built reproducibly (fixed timestamps), so the same code gives the same
+# Uploads the jar of one Lambda and sets LAMBDA_CODE_KEY and LAMBDA_CODE_SHA256 for it.
+# Lambda jars are built reproducibly (fixed timestamps), so the same code gives the same
 # checksum. The S3 key contains the checksum: unchanged code keeps the key, CloudFormation sees
 # no change and the function is not touched. CodeSha256 publishes a new version (and a new
 # SnapStart snapshot) only when the code really changed.
-info "Building the demand-counter Lambda jar"
-api/mvnw -q -f lambdas/demand-counter/pom.xml -DskipTests clean package
-DEMAND_COUNTER_JAR=lambdas/demand-counter/target/demand-counter.jar
-DEMAND_COUNTER_SHA256=$(openssl dgst -sha256 -binary "$DEMAND_COUNTER_JAR" | openssl base64)
-DEMAND_COUNTER_KEY="lambdas/demand-counter/$(shasum -a 256 "$DEMAND_COUNTER_JAR" | cut -c1-16).jar"
+upload_lambda() {
+  local name="$1"
+  local jar="lambdas/${name}/target/${name}.jar"
+  if [[ ! -f "$jar" ]]; then
+    error "No jar found at ${jar} after the build."
+    exit 1
+  fi
+  LAMBDA_CODE_SHA256=$(openssl dgst -sha256 -binary "$jar" | openssl base64)
+  LAMBDA_CODE_KEY="lambdas/${name}/$(shasum -a 256 "$jar" | cut -c1-16).jar"
 
-if aws s3api head-object --bucket "$ARTIFACTS_BUCKET" --key "$DEMAND_COUNTER_KEY" --region "$REGION" > /dev/null 2>&1; then
-  info "Lambda jar unchanged: s3://${ARTIFACTS_BUCKET}/${DEMAND_COUNTER_KEY}"
-else
-  info "Uploading ${DEMAND_COUNTER_JAR} to s3://${ARTIFACTS_BUCKET}/${DEMAND_COUNTER_KEY}"
-  aws s3 cp "$DEMAND_COUNTER_JAR" "s3://${ARTIFACTS_BUCKET}/${DEMAND_COUNTER_KEY}" --region "$REGION" --only-show-errors
-fi
+  if aws s3api head-object --bucket "$ARTIFACTS_BUCKET" --key "$LAMBDA_CODE_KEY" --region "$REGION" > /dev/null 2>&1; then
+    info "Lambda jar unchanged: s3://${ARTIFACTS_BUCKET}/${LAMBDA_CODE_KEY}"
+  else
+    info "Uploading ${jar} to s3://${ARTIFACTS_BUCKET}/${LAMBDA_CODE_KEY}"
+    aws s3 cp "$jar" "s3://${ARTIFACTS_BUCKET}/${LAMBDA_CODE_KEY}" --region "$REGION" --only-show-errors
+  fi
+}
+
+upload_lambda demand-counter
+DEMAND_COUNTER_KEY="$LAMBDA_CODE_KEY"
+DEMAND_COUNTER_SHA256="$LAMBDA_CODE_SHA256"
+
+upload_lambda pricing
+PRICING_KEY="$LAMBDA_CODE_KEY"
+PRICING_SHA256="$LAMBDA_CODE_SHA256"
 
 # The API is reachable only from one address. API_ALLOWED_CIDR overrides the
 # detected public IP, so the address never has to be stored in the repository.
@@ -246,6 +263,8 @@ MAIN_PARAMETERS+=(
   "ApiAllowedCidr=${ALLOWED_CIDR}"
   "DemandCounterCodeKey=${DEMAND_COUNTER_KEY}"
   "DemandCounterCodeSha256=${DEMAND_COUNTER_SHA256}"
+  "PricingCodeKey=${PRICING_KEY}"
+  "PricingCodeSha256=${PRICING_SHA256}"
 )
 
 # Instance id before the deploy. Empty when the instance does not exist yet.

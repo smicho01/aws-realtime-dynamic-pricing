@@ -23,6 +23,7 @@ export BOOTSTRAP_STACK=realtime-dynamic-pricing-bootstrap
 - [DynamoDB](#dynamodb)
 - [Kinesis Data Stream](#kinesis-data-stream)
 - [Demand counter Lambda](#demand-counter-lambda)
+- [Pricing Lambda](#pricing-lambda)
 - [Java build](#java-build)
 - [Spring Boot API](#spring-boot-api)
 - [API on EC2](#api-on-ec2)
@@ -301,6 +302,8 @@ aws kinesis put-record --stream-name "$STREAM" --partition-key p-001 \
 ```
 
 The function logs `Skipping invalid record` and carries on; nothing goes to the dead-letter queue.
+`price_changed` events from the pricing function are not invalid: they are counted as `ignored`
+in the `Batch processed` line.
 
 ### Inspect the dead-letter queue
 
@@ -309,11 +312,100 @@ The function logs `Skipping invalid record` and carries on; nothing goes to the 
 ./scripts/inspect-dlq.sh "$ENV" --delete   # show, then remove them
 ```
 
+## Pricing Lambda
+
+```bash
+export PRICING_FUNCTION=realtime-dynamic-pricing-${ENV}-pricing
+export PRODUCTS_TABLE=realtime-dynamic-pricing-${ENV}-products
+```
+
+### Show the schedule
+
+```bash
+aws scheduler get-schedule --name "$PRICING_FUNCTION" \
+  --query "[State, ScheduleExpression, Target.Arn]" --output json
+```
+
+### Run the pricing once, now
+
+```bash
+aws lambda invoke --function-name "$PRICING_FUNCTION" --qualifier live \
+  --cli-binary-format raw-in-base64-out --payload '{}' /dev/stdout
+```
+
+Prints the run summary, for example
+`{"products":30,"raised":1,"lowered":0,"unchanged":29,"cooldown":0,...}`. A manual run is an
+ordinary run: it can change prices, and the cooldown counts from it.
+
+### Send a burst of demand
+
+```bash
+./scripts/send-events.sh "$ENV" p-005 200            # 200 views
+./scripts/send-events.sh "$ENV" p-005 20 order       # 20 orders, worth 200 views
+```
+
+The demand score is `views + 3 x carts + 10 x orders` over 15 minutes, compared with the
+product's `baselineDemand` (p-005: 25). Score 200 is eight times the baseline, enough for the
+target to reach the ceiling.
+
+### Watch the prices
+
+```bash
+aws dynamodb scan --table-name "$PRODUCTS_TABLE" \
+  --query "sort_by(Items, &productId.S)[].[productId.S, basePrice.N, currentPrice.N, version.N, lastPriceChangeAt.S]" \
+  --output table
+watch -n 30 "curl -s $API_URL/products/p-005 | jq -c '{currentPrice, priceUpdatedAt}'"
+```
+
+`API_URL` comes from [API on EC2](#api-on-ec2). `watch` is not installed on macOS by default
+(`brew install watch`); a `while` loop with `sleep 30` does the same.
+
+### Follow the logs
+
+```bash
+aws logs tail "/aws/lambda/$PRICING_FUNCTION" --follow --format short
+aws logs tail "/aws/lambda/$PRICING_FUNCTION" --since 1h --filter-pattern '"Price changed"'
+```
+
+### Read the price changes in the stream
+
+```bash
+./scripts/read-stream.sh "$ENV" | jq -c 'select(.type == "price_changed")
+  | {productId, previousPrice, newPrice, demandScore, decidedAt}'
+./scripts/read-stream.sh "$ENV" | jq -r 'select(.type == "price_changed") | .reason'
+```
+
+### Logs Insights: price changes and runs
+
+```
+filter message = "Price changed"
+| fields @timestamp, productId, previousPrice, newPrice, targetPrice, demandScore, baselineScore
+| sort @timestamp desc
+| limit 50
+```
+
+```
+filter message = "Pricing run finished"
+| stats sum(raised) as raised, sum(lowered) as lowered, sum(cooldown) as cooldown,
+        sum(conflicts) as conflicts, sum(errors) as errors, avg(durationMs) as avgMs by bin(15m)
+| sort bin(15m) desc
+```
+
+### Pause the pricing
+
+```bash
+aws lambda put-function-concurrency --function-name "$PRICING_FUNCTION" --reserved-concurrent-executions 0
+aws lambda delete-function-concurrency --function-name "$PRICING_FUNCTION"   # resume
+```
+
+Reserved concurrency 0 lets no invocation run, so the schedule's calls are dropped and prices
+freeze. Handy for checking prices by hand. Remember to resume; `destroy.sh` removes it anyway.
+
 ## Java build
 
-The root `pom.xml` aggregates every Java module: `pricing-core`, `lambdas/demand-counter` and
-`api`. It is also the parent of the plain Java modules, so their Java, dependency and plugin
-versions live in one place. The API inherits from Spring Boot instead.
+The root `pom.xml` aggregates every Java module: `pricing-core`, `lambdas/demand-counter`,
+`lambdas/pricing` and `api`. It is also the parent of the plain Java modules, so their Java,
+dependency and plugin versions live in one place. The API inherits from Spring Boot instead.
 
 ### Build and test everything
 
@@ -328,6 +420,7 @@ Runs from the repository root, module by module, and ends with a `Reactor Summar
 ```bash
 ./mvnw verify -pl pricing-core
 ./mvnw verify -pl lambdas/demand-counter -am   # -am also builds the modules it depends on
+./mvnw verify -pl lambdas/pricing -am          # pricing-core first, then the pricing Lambda
 ```
 
 ### Coverage of the pricing rules
@@ -402,6 +495,9 @@ curl -s -X POST localhost:8080/events -H 'Content-Type: application/json' -d "[
 Responses: `202` with `{"requested":1,"succeeded":1,"failed":0,"retried":0}` when every event is
 in the stream, `400` with a problem detail for an invalid batch, `503` when some events were
 still rejected after retries (resend the whole batch).
+
+For a burst of many events against a deployed environment, use `./scripts/send-events.sh`
+(see [Pricing Lambda](#send-a-burst-of-demand)).
 
 The same requests are in `api/http/products.http` and `api/http/events.http` for the IntelliJ
 HTTP client (environment `local`).

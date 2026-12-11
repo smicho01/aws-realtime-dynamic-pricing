@@ -21,6 +21,7 @@
     <modules>
         <module>pricing-core</module>
         <module>lambdas/demand-counter</module>
+        <module>lambdas/pricing</module>
         <module>api</module>
     </modules>
 
