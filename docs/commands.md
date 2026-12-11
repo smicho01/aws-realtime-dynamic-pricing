@@ -23,6 +23,7 @@ export BOOTSTRAP_STACK=realtime-dynamic-pricing-bootstrap
 - [DynamoDB](#dynamodb)
 - [Kinesis Data Stream](#kinesis-data-stream)
 - [Demand counter Lambda](#demand-counter-lambda)
+- [Java build](#java-build)
 - [Spring Boot API](#spring-boot-api)
 - [API on EC2](#api-on-ec2)
 - [Script checks](#script-checks)
@@ -306,6 +307,36 @@ The function logs `Skipping invalid record` and carries on; nothing goes to the 
 ```bash
 ./scripts/inspect-dlq.sh "$ENV"            # show failed batches and their records
 ./scripts/inspect-dlq.sh "$ENV" --delete   # show, then remove them
+```
+
+## Java build
+
+The root `pom.xml` aggregates every Java module: `pricing-core`, `lambdas/demand-counter` and
+`api`. It is also the parent of the plain Java modules, so their Java, dependency and plugin
+versions live in one place. The API inherits from Spring Boot instead.
+
+### Build and test everything
+
+```bash
+./mvnw verify
+```
+
+Runs from the repository root, module by module, and ends with a `Reactor Summary`.
+
+### One module and the modules it needs
+
+```bash
+./mvnw verify -pl pricing-core
+./mvnw verify -pl lambdas/demand-counter -am   # -am also builds the modules it depends on
+```
+
+### Coverage of the pricing rules
+
+`pricing-core` fails the build when a line or branch is not covered by a test (JaCoCo).
+The report is in `pricing-core/target/site/jacoco/index.html`:
+
+```bash
+open pricing-core/target/site/jacoco/index.html
 ```
 
 ## Spring Boot API
