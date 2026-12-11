@@ -83,6 +83,7 @@ class DemandCounterHandlerTest {
 
         StreamsEventResponse response = handler.handleRequest(batch(
                 record("1", "not json at all"),
+                record("5", "42"),
                 record("2", event("wishlist", "p-001", "2026-12-09T17:29:00Z")),
                 record("3", "{\"type\": \"view\", \"productId\": \"p-001\"}"),
                 record("4", event("order", "p-001", "2026-12-09T17:29:00Z"))), null);
@@ -91,6 +92,23 @@ class DemandCounterHandlerTest {
         var transactions = capturedTransactions(1);
         assertThat(transactions[0].transactItems().get(1).update().expressionAttributeNames())
                 .containsEntry("#counter", "orders");
+    }
+
+    @Test
+    void ignoresPriceChangedEventsOfThePricingFunction() {
+        given(dynamoDb.transactWriteItems(any(TransactWriteItemsRequest.class)))
+                .willReturn(TransactWriteItemsResponse.builder().build());
+
+        StreamsEventResponse response = handler.handleRequest(batch(
+                record("1", """
+                        {"schemaVersion":1,"eventId":"%s","type":"price_changed","productId":"p-001",\
+                        "previousPrice":199.99,"newPrice":209.99,"decidedAt":"2026-12-09T17:29:00Z"}
+                        """.formatted(UUID.randomUUID())),
+                record("2", event("view", "p-001", "2026-12-09T17:29:00Z"))), null);
+
+        assertThat(response.getBatchItemFailures()).isNullOrEmpty();
+        assertThat(capturedTransactions(1)[0].transactItems().get(1).update().expressionAttributeNames())
+                .containsEntry("#counter", "views");
     }
 
     @Test

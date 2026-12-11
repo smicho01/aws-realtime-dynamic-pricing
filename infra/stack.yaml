@@ -49,6 +49,12 @@ Parameters:
   DemandCounterCodeSha256:
     Type: String
     Description: Base64 SHA-256 of the demand-counter jar. A new value publishes a new Lambda version.
+  PricingCodeKey:
+    Type: String
+    Description: S3 key of the pricing jar in the artifacts bucket. Named after the jar checksum, so new code means a new key.
+  PricingCodeSha256:
+    Type: String
+    Description: Base64 SHA-256 of the pricing jar. A new value publishes a new Lambda version.
   LogRetentionDays:
     Type: Number
     Default: 7
@@ -380,6 +386,142 @@ Resources:
         OnFailure:
           Destination: !GetAtt DemandCounterDeadLetterQueue.Arn
 
+  # Execution role of the pricing function: scan products and write their prices, read the
+  # demand, publish price changes to the stream, write logs. Nothing else.
+  PricingRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: set-prices
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:Scan
+                  - dynamodb:UpdateItem
+                Resource: !GetAtt ProductsTable.Arn
+              - Effect: Allow
+                Action: dynamodb:Query
+                Resource: !GetAtt DemandTable.Arn
+              - Effect: Allow
+                Action: kinesis:PutRecord
+                Resource: !GetAtt EventsStream.Arn
+
+  PricingLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${ProjectName}-${Environment}-pricing
+      RetentionInDays: !Ref LogRetentionDays
+
+  # Same runtime choices as the demand-counter: Java 21 on arm64, 512 MB, SnapStart.
+  # One run prices the whole catalogue in well under a second once warm; the 60 second
+  # timeout only matters when AWS calls hang.
+  PricingFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: PricingLogGroup
+    Properties:
+      FunctionName: !Sub ${ProjectName}-${Environment}-pricing
+      Description: !Sub Sets product prices from the demand of the last 15 minutes, every minute (${Environment}).
+      Runtime: java21
+      Architectures: [arm64]
+      Handler: com.severinu.dynamicpricing.pricingjob.PricingHandler::handleRequest
+      Code:
+        S3Bucket: !Ref ArtifactsBucketName
+        S3Key: !Ref PricingCodeKey
+      Role: !GetAtt PricingRole.Arn
+      MemorySize: 512
+      Timeout: 60
+      SnapStart:
+        ApplyOn: PublishedVersions
+      Environment:
+        Variables:
+          PRODUCTS_TABLE_NAME: !Ref ProductsTable
+          DEMAND_TABLE_NAME: !Ref DemandTable
+          EVENTS_STREAM_NAME: !Ref EventsStream
+
+  PricingVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref PricingFunction
+      CodeSha256: !Ref PricingCodeSha256
+      Description: !Sub Code ${PricingCodeKey}
+
+  PricingAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref PricingFunction
+      FunctionVersion: !GetAtt PricingVersion.Version
+      Name: live
+
+  # The scheduler invokes the function asynchronously. By default Lambda retries a failed
+  # asynchronous invocation twice; a retried run would price with demand that is minutes old,
+  # while the next regular run starts within a minute anyway. So: no retries, and events older
+  # than a minute are dropped.
+  PricingInvokeConfig:
+    Type: AWS::Lambda::EventInvokeConfig
+    DependsOn: PricingAlias
+    Properties:
+      FunctionName: !Ref PricingFunction
+      Qualifier: live
+      MaximumRetryAttempts: 0
+      MaximumEventAgeInSeconds: 60
+
+  # EventBridge Scheduler assumes this role to invoke the function. The condition stops other
+  # accounts from using it (confused deputy protection).
+  PricingSchedulerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: scheduler.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: invoke-pricing
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !Ref PricingAlias
+
+  # The timer of the pricing function: every minute, also when no shopper events arrive, so
+  # prices of products that went quiet step back towards their base price. This is only a
+  # timer, not an event bus. 43,200 invocations a month stay inside the free tiers of
+  # Scheduler and Lambda. Two runs that overlap cannot overwrite each other: price updates
+  # use optimistic locking on the product version.
+  PricingSchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: !Sub ${ProjectName}-${Environment}-pricing
+      Description: !Sub Runs the pricing function every minute (${Environment}).
+      ScheduleExpression: rate(1 minute)
+      FlexibleTimeWindow:
+        Mode: "OFF"
+      State: ENABLED
+      Target:
+        Arn: !Ref PricingAlias
+        RoleArn: !GetAtt PricingSchedulerRole.Arn
+        Input: "{}"
+        RetryPolicy:
+          MaximumRetryAttempts: 0
+          MaximumEventAgeInSeconds: 60
+
 Outputs:
   Environment:
     Value: !Ref Environment
@@ -405,3 +547,9 @@ Outputs:
     Value: !GetAtt DemandCounterVersion.Version
   DemandCounterDeadLetterQueueUrl:
     Value: !Ref DemandCounterDeadLetterQueue
+  PricingFunctionName:
+    Value: !Ref PricingFunction
+  PricingVersion:
+    Value: !GetAtt PricingVersion.Version
+  PricingScheduleName:
+    Value: !Ref PricingSchedule
