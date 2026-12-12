@@ -336,6 +336,14 @@ CloudFormation rule refuses demo in `pr`.
 Verify: a burst raises the price by 10 % per minute up to the ceiling; `PRICING_MODE=standard`
 deploy brings back 5 % and 10 minutes.
 
+**13c. Demand chart data.** `GET /products/{id}/demand?minutes=60` (1 to 120, the TTL of the
+demand table) returns views, carts, orders and score per minute, quiet minutes as zeros, 404 for
+an unknown product. The API role gets `Query` on the demand table.
+Verify: after a burst, the current minute shows the burst and the score matches the pricing.
+
+**13d. Price history.** Table `price-history` (productId, changedAt, TTL), written by the pricing
+Lambda in the same transaction as the price, and `GET /products/{id}/price-history`.
+
 ---
 
 ## Phase E: Traffic and analytics

@@ -134,8 +134,8 @@ Resources:
           CidrIp: !Ref ApiAllowedCidr
           Description: API access
 
-  # Role of the API instance: read this environment's products table, publish to this
-  # environment's events stream, read this environment's jar, and be managed through SSM.
+  # Role of the API instance: read this environment's products and demand tables, publish to
+  # this environment's events stream, read this environment's jar, and be managed through SSM.
   # The AWS SDK in the API picks these credentials up automatically, so no access keys exist
   # anywhere. Read-only on the table on purpose: only the pricing function changes prices.
   ApiRole:
@@ -161,6 +161,9 @@ Resources:
                   - dynamodb:Query
                   - dynamodb:Scan
                 Resource: !GetAtt ProductsTable.Arn
+              - Effect: Allow
+                Action: dynamodb:Query
+                Resource: !GetAtt DemandTable.Arn
               - Effect: Allow
                 Action:
                   - kinesis:PutRecord
