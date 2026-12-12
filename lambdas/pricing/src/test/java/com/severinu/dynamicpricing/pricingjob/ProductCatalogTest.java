@@ -36,7 +36,7 @@ class ProductCatalogTest {
         verify(dynamoDb, times(2)).scan(scans.capture());
         assertThat(scans.getAllValues().get(0).exclusiveStartKey()).isEmpty();
         assertThat(scans.getAllValues().get(1).exclusiveStartKey()).isEqualTo(lastKey);
-        assertThat(scans.getAllValues().get(0).projectionExpression()).contains("#stock", "#version");
+        assertThat(scans.getAllValues().get(0).projectionExpression()).contains("#stock", "#version", "#demandScore");
         assertThat(scans.getAllValues().get(0).expressionAttributeNames()).containsEntry("#stock", "stock");
     }
 
@@ -53,6 +53,20 @@ class ProductCatalogTest {
         assertThat(product.state().stock()).isEqualTo(35);
         assertThat(product.state().baselineScore()).isEqualTo(50);
         assertThat(product.state().lastPriceChange()).isEmpty();
+        assertThat(product.demandScore()).isNull();
+        assertThat(product.scoreChanged(0)).isTrue();
+    }
+
+    @Test
+    void mapsTheStoredDemandScore() {
+        Map<String, AttributeValue> item = product("p-005", "105.00", 35, 50, 4);
+        item.put("demandScore", AttributeValue.fromN("120"));
+
+        PricedProduct product = ProductCatalog.toProduct(item);
+
+        assertThat(product.demandScore()).isEqualTo(120);
+        assertThat(product.scoreChanged(120)).isFalse();
+        assertThat(product.scoreChanged(121)).isTrue();
     }
 
     @Test

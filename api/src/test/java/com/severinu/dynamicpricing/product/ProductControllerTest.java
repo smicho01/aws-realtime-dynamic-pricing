@@ -63,9 +63,54 @@ class ProductControllerTest {
         assertThat(response).bodyJson().extractingPath("$.productId").isEqualTo("p-999");
     }
 
+    @Test
+    void listsTrendingProductsByDemandScoreWithoutQuietOnes() {
+        given(productRepository.findAll()).willReturn(List.of(
+                trending("p-001", 40),
+                trending("p-002", 0),
+                trending("p-003", 250),
+                trending("p-004", 40),
+                trending("p-005", 90)));
+
+        var response = mvc.get().uri("/products/trending");
+
+        assertThat(response).hasStatusOk();
+        assertThat(response).bodyJson().extractingPath("$[*].productId")
+                .isEqualTo(List.of("p-003", "p-005", "p-001", "p-004"));
+        assertThat(response).bodyJson().extractingPath("$[0].demandScore").isEqualTo(250);
+        assertThat(response).bodyJson().extractingPath("$[0].scoreUpdatedAt").isEqualTo("2026-12-12T09:00:00Z");
+    }
+
+    @Test
+    void limitsTheTrendingList() {
+        given(productRepository.findAll()).willReturn(List.of(
+                trending("p-001", 10), trending("p-002", 30), trending("p-003", 20)));
+
+        var response = mvc.get().uri("/products/trending?limit=2");
+
+        assertThat(response).hasStatusOk();
+        assertThat(response).bodyJson().extractingPath("$[*].productId").isEqualTo(List.of("p-002", "p-003"));
+    }
+
+    @Test
+    void rejectsLimitOutsideTheAllowedRange() {
+        var response = mvc.get().uri("/products/trending?limit=0");
+
+        assertThat(response).hasStatus(HttpStatus.BAD_REQUEST);
+        assertThat(response).hasContentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON);
+        assertThat(mvc.get().uri("/products/trending?limit=31")).hasStatus(HttpStatus.BAD_REQUEST);
+    }
+
     private static Product product(String productId, String basePrice, String currentPrice) {
         return new Product(productId, "Product " + productId, "electronics",
                 new BigDecimal(basePrice), new BigDecimal(currentPrice), 10,
-                Instant.parse("2026-12-08T15:58:00Z"));
+                Instant.parse("2026-12-08T15:58:00Z"), 0, null);
+    }
+
+    private static Product trending(String productId, long demandScore) {
+        return new Product(productId, "Product " + productId, "electronics",
+                new BigDecimal("100.00"), new BigDecimal("100.00"), 10,
+                Instant.parse("2026-12-08T15:58:00Z"), demandScore,
+                demandScore > 0 ? Instant.parse("2026-12-12T09:00:00Z") : null);
     }
 }

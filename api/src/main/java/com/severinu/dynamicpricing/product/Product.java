@@ -16,6 +16,9 @@ import java.time.Instant;
  * @param currentPrice   price every customer sees right now
  * @param stock          units in stock
  * @param priceUpdatedAt when the current price was last set
+ * @param demandScore    demand score of the last 15 minutes as computed by the pricing job; 0 until
+ *                       the job has seen demand for the product
+ * @param scoreUpdatedAt when the demand score last changed, or null before the first change
  */
 public record Product(
         String productId,
@@ -24,6 +27,8 @@ public record Product(
         BigDecimal basePrice,
         BigDecimal currentPrice,
         int stock,
-        Instant priceUpdatedAt
+        Instant priceUpdatedAt,
+        long demandScore,
+        Instant scoreUpdatedAt
 ) {
 }

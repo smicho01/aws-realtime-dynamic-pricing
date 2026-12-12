@@ -24,11 +24,17 @@ import java.util.stream.Collectors;
  * update is applied only when the version is still the one that was read, incrementing it in
  * the same write. If anything else changed the product in the meantime (another pricing run,
  * a stock update), the update is rejected instead of overwriting that change.
+ *
+ * <p>Every run also stores the demand score of each product ({@code demandScore},
+ * {@code scoreUpdatedAt}), which the API sorts by for trending products. Trending and pricing
+ * therefore use the same signal. The score is written only when it changed, so quiet products
+ * cost no writes, and {@code scoreUpdatedAt} is the time of the last change.
  */
 public class ProductCatalog {
 
     private static final List<String> ATTRIBUTES = List.of(
-            "productId", "basePrice", "currentPrice", "stock", "baselineDemand", "version", "lastPriceChangeAt");
+            "productId", "basePrice", "currentPrice", "stock", "baselineDemand", "version", "lastPriceChangeAt",
+            "demandScore");
 
     /**
      * Every attribute name goes through a placeholder ({@code #stock}), so no name can clash with
@@ -81,16 +87,20 @@ public class ProductCatalog {
                     .tableName(tableName)
                     .key(Map.of("productId", AttributeValue.fromS(product.productId())))
                     .updateExpression("SET #currentPrice = :newPrice, #priceUpdatedAt = :decidedAt, "
-                            + "#lastPriceChangeAt = :decidedAt, #version = #version + :one")
+                            + "#lastPriceChangeAt = :decidedAt, #demandScore = :score, #scoreUpdatedAt = :decidedAt, "
+                            + "#version = #version + :one")
                     .conditionExpression("#version = :expectedVersion")
                     .expressionAttributeNames(Map.of(
                             "#currentPrice", "currentPrice",
                             "#priceUpdatedAt", "priceUpdatedAt",
                             "#lastPriceChangeAt", "lastPriceChangeAt",
+                            "#demandScore", "demandScore",
+                            "#scoreUpdatedAt", "scoreUpdatedAt",
                             "#version", "version"))
                     .expressionAttributeValues(Map.of(
                             ":newPrice", AttributeValue.fromN(decision.newPrice().toPlainString()),
                             ":decidedAt", AttributeValue.fromS(decidedAt),
+                            ":score", AttributeValue.fromN(Long.toString(decision.demandScore())),
                             ":one", AttributeValue.fromN("1"),
                             ":expectedVersion", AttributeValue.fromN(Long.toString(product.version()))))
                     .build());
@@ -100,8 +110,40 @@ public class ProductCatalog {
         }
     }
 
+    /**
+     * Writes the demand score of a decision that keeps the price.
+     *
+     * <p>No version check and no version increment: the score is a reading that every run
+     * overwrites, not part of the state the price is decided from. Bumping the version here
+     * would make a stock update and a score write conflict for no reason. The condition only
+     * keeps the write from creating a half item when the product was deleted during the run.
+     *
+     * @return false when the product no longer exists
+     */
+    public boolean updateScore(PricedProduct product, PricingDecision decision) {
+        try {
+            dynamoDb.updateItem(UpdateItemRequest.builder()
+                    .tableName(tableName)
+                    .key(Map.of("productId", AttributeValue.fromS(product.productId())))
+                    .updateExpression("SET #demandScore = :score, #scoreUpdatedAt = :decidedAt")
+                    .conditionExpression("attribute_exists(#productId)")
+                    .expressionAttributeNames(Map.of(
+                            "#productId", "productId",
+                            "#demandScore", "demandScore",
+                            "#scoreUpdatedAt", "scoreUpdatedAt"))
+                    .expressionAttributeValues(Map.of(
+                            ":score", AttributeValue.fromN(Long.toString(decision.demandScore())),
+                            ":decidedAt", AttributeValue.fromS(decision.decidedAt().toString())))
+                    .build());
+            return true;
+        } catch (ConditionalCheckFailedException e) {
+            return false;
+        }
+    }
+
     static PricedProduct toProduct(Map<String, AttributeValue> item) {
         AttributeValue lastChange = item.get("lastPriceChangeAt");
+        AttributeValue demandScore = item.get("demandScore");
         ProductPricingState state = new ProductPricingState(
                 item.get("productId").s(),
                 price(item.get("basePrice")),
@@ -109,7 +151,8 @@ public class ProductCatalog {
                 Integer.parseInt(item.get("stock").n()),
                 Long.parseLong(item.get("baselineDemand").n()),
                 lastChange == null ? null : Instant.parse(lastChange.s()));
-        return new PricedProduct(state, Long.parseLong(item.get("version").n()));
+        return new PricedProduct(state, Long.parseLong(item.get("version").n()),
+                demandScore == null ? null : Long.valueOf(demandScore.n()));
     }
 
     /**

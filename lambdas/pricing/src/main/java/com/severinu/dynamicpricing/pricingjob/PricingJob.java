@@ -17,7 +17,8 @@ import java.time.temporal.ChronoUnit;
  * <p>For each product: read the demand of the window, let {@link PricingEngine} decide, and when
  * the price changes, write it with optimistic locking and publish a {@code price_changed} event.
  * The event is published only after the write succeeded, so the stream never shows a change
- * that did not happen.
+ * that did not happen. When the price stays, only the demand score is stored, and only if it
+ * changed since the last run.
  *
  * <p>The decision time is cut to milliseconds: enough to order the changes, and easier to read
  * in events and logs than the nanoseconds of the system clock.
@@ -62,7 +63,7 @@ public class PricingJob {
 
         return new PricingRunSummary(counts.products, counts.raised, counts.lowered, counts.unchanged,
                 counts.cooldown, counts.notPriced, counts.conflicts, counts.unpublished, counts.errors,
-                Duration.between(startedAt, clock.instant()).toMillis());
+                counts.scoresUpdated, Duration.between(startedAt, clock.instant()).toMillis());
     }
 
     private void price(PricedProduct product, Instant now, Counts counts) {
@@ -73,7 +74,17 @@ public class PricingJob {
             case NO_CHANGE -> counts.unchanged++;
             case COOLDOWN -> counts.cooldown++;
             case OUT_OF_STOCK, NO_BASELINE -> counts.notPriced++;
-            case PRICE_RAISED, PRICE_LOWERED -> applyChange(product, decision, counts);
+            case PRICE_RAISED, PRICE_LOWERED -> {
+                applyChange(product, decision, counts);
+                return;
+            }
+        }
+        storeScore(product, decision, counts);
+    }
+
+    private void storeScore(PricedProduct product, PricingDecision decision, Counts counts) {
+        if (product.scoreChanged(decision.demandScore()) && catalog.updateScore(product, decision)) {
+            counts.scoresUpdated++;
         }
     }
 
@@ -86,6 +97,7 @@ public class PricingJob {
             return;
         }
 
+        counts.scoresUpdated++;
         if (decision.outcome() == DecisionOutcome.PRICE_RAISED) {
             counts.raised++;
         } else {
@@ -116,5 +128,6 @@ public class PricingJob {
         int conflicts;
         int unpublished;
         int errors;
+        int scoresUpdated;
     }
 }

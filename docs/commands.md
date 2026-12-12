@@ -352,10 +352,20 @@ target to reach the ceiling.
 
 ```bash
 aws dynamodb scan --table-name "$PRODUCTS_TABLE" \
-  --query "sort_by(Items, &productId.S)[].[productId.S, basePrice.N, currentPrice.N, version.N, lastPriceChangeAt.S]" \
+  --query "sort_by(Items, &productId.S)[].[productId.S, basePrice.N, currentPrice.N, demandScore.N, version.N, lastPriceChangeAt.S]" \
   --output table
 watch -n 30 "curl -s $API_URL/products/p-005 | jq -c '{currentPrice, priceUpdatedAt}'"
 ```
+
+### Watch trending
+
+```bash
+curl -s "$API_URL/products/trending?limit=5" | jq -c '.[] | {productId, demandScore, currentPrice}'
+```
+
+Highest `demandScore` first; products without demand are left out, so a quiet shop returns
+`[]`. `limit` is 1 to 30, default 10. The score is the one of the last pricing run, so it is
+at most a minute old.
 
 `API_URL` comes from [API on EC2](#api-on-ec2). `watch` is not installed on macOS by default
 (`brew install watch`); a `while` loop with `sleep 30` does the same.
@@ -387,7 +397,8 @@ filter message = "Price changed"
 ```
 filter message = "Pricing run finished"
 | stats sum(raised) as raised, sum(lowered) as lowered, sum(cooldown) as cooldown,
-        sum(conflicts) as conflicts, sum(errors) as errors, avg(durationMs) as avgMs by bin(15m)
+        sum(conflicts) as conflicts, sum(errors) as errors, sum(scoresUpdated) as scores,
+        avg(durationMs) as avgMs by bin(15m)
 | sort bin(15m) desc
 ```
 
@@ -455,7 +466,7 @@ Uses your local AWS credentials (the same as the AWS CLI) and reads
 log shows what it targets:
 
 ```
-Version: 0.2.0-SNAPSHOT | Environment: np | Products table: realtime-dynamic-pricing-np-products | Events stream: realtime-dynamic-pricing-np-events | region: eu-west-2
+Version: 0.3.0-SNAPSHOT | Environment: np | Products table: realtime-dynamic-pricing-np-products | Events stream: realtime-dynamic-pricing-np-events | region: eu-west-2
 ```
 
 ### Override configuration with environment variables
@@ -476,6 +487,7 @@ APP_ENVIRONMENT=pr ./mvnw spring-boot:run
 ```bash
 curl -s localhost:8080/products | jq length                 # 30
 curl -s localhost:8080/products/p-001 | jq                  # one product
+curl -s localhost:8080/products/trending | jq               # highest demand score first
 curl -s -i localhost:8080/products/p-999                    # 404, application/problem+json
 curl -s localhost:8080/actuator/health                      # {"status":"UP",...}
 ```
@@ -522,6 +534,7 @@ export INSTANCE_ID=$(aws cloudformation describe-stacks --stack-name "$STACK" \
 curl -s "$API_URL/actuator/health"
 curl -s "$API_URL/products" | jq length
 curl -s "$API_URL/products/p-001" | jq
+curl -s "$API_URL/products/trending" | jq
 ```
 
 For the IntelliJ HTTP client, put the address in `api/http/http-client.private.env.json`

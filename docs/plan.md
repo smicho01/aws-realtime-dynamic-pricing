@@ -322,10 +322,12 @@ a correct fix is an outbox via DynamoDB Streams (listed under later upgrades).
 
 **Goal:** trending and pricing use the same signal.
 
-**Change:** the pricing Lambda writes `demandScore` and `scoreUpdatedAt` onto each product.
-`GET /products/trending` scans the 30 products and sorts by score. Remove the step 10 queries.
+**Change:** the pricing Lambda writes `demandScore` and `scoreUpdatedAt` onto each product
+(only when the score changed, without touching `version`). `GET /products/trending?limit=10`
+scans the 30 products, leaves out those without demand and sorts by score. Step 10 was
+skipped, so there are no older queries to remove.
 
-**Verify:** trending order matches the scores in DynamoDB; API response time drops.
+**Verify:** trending order matches the scores in DynamoDB.
 
 ---
 

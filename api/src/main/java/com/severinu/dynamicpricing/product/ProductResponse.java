@@ -16,7 +16,9 @@ public record ProductResponse(
         BigDecimal basePrice,
         BigDecimal currentPrice,
         int stock,
-        Instant priceUpdatedAt
+        Instant priceUpdatedAt,
+        long demandScore,
+        Instant scoreUpdatedAt
 ) {
 
     static ProductResponse from(Product product) {
@@ -27,7 +29,9 @@ public record ProductResponse(
                 product.basePrice(),
                 product.currentPrice(),
                 product.stock(),
-                product.priceUpdatedAt()
+                product.priceUpdatedAt(),
+                product.demandScore(),
+                product.scoreUpdatedAt()
         );
     }
 }

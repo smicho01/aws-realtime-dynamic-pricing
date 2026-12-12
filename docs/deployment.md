@@ -195,6 +195,13 @@ change per 10 minutes, always between 90 % and 130 % of the base price.
   the version is still the one that was read, and increments it. If two runs overlap, or
   anything else changes the product in between, the later write is rejected (logged as
   `Product changed during the run`) instead of overwriting the other change.
+- **Demand score for trending**: every run also stores `demandScore` and `scoreUpdatedAt` on
+  each product, the same score the price was decided from. The API sorts by it for
+  `GET /products/trending`. The score is written only when it changed, so quiet products cost no
+  writes, and `scoreUpdatedAt` is the time of the last change. A score write has no version
+  check and does not increment `version`: it is a reading that every run overwrites, and it must
+  not make a stock update conflict. When the price changes, the score goes into the same write
+  as the price.
 - **Cooldown**: measured from `lastPriceChangeAt`, which only the pricing function writes. Seeded
   products have none, so they can change at once. `priceUpdatedAt`, shown by the API, is set
   at the same time.
