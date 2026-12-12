@@ -46,6 +46,26 @@ A protected environment:
 - requires typing its name (`pr`) instead of `yes` to approve,
 - refuses `--auto-approve`.
 
+### Pricing mode
+
+`PricingMode` in `environments.json` sets the speed of the pricing rules:
+
+| Mode | Cooldown | Max step | Used in |
+|---|---|---|---|
+| `standard` | 10 minutes | 5 % | `pr`, like a real shop |
+| `demo` | 1 minute | 10 % | `np`, fast enough to watch a price react |
+
+Floor (90 %), ceiling (130 %) and the demand score are the same in both modes. For one deploy,
+`PRICING_MODE` overrides the file, for example to check the real rules in np:
+
+```bash
+PRICING_MODE=standard ./scripts/deploy.sh np
+```
+
+The stack refuses `demo` for `pr` (a CloudFormation rule, checked before anything changes).
+Switching the mode publishes a new version of the pricing function, because a Lambda version
+freezes its environment variables.
+
 Every resource name contains the environment code, for example
 `realtime-dynamic-pricing-np`. Every stack is tagged with `Project` and `Environment`.
 
@@ -202,6 +222,11 @@ change per 10 minutes, always between 90 % and 130 % of the base price.
   check and does not increment `version`: it is a reading that every run overwrites, and it must
   not make a stock update conflict. When the price changes, the score goes into the same write
   as the price.
+- **Rules from the environment**: `PRICING_COOLDOWN_MINUTES` and `PRICING_MAX_STEP_PERCENT`,
+  set by the stack from `PricingMode` (see [Pricing mode](#pricing-mode)). Out-of-range values
+  (cooldown above 60 minutes, step outside 1-30 %) stop the function at start-up instead of
+  pricing with them. The rules in effect are logged once per execution environment as
+  `Pricing rules loaded`.
 - **Cooldown**: measured from `lastPriceChangeAt`, which only the pricing function writes. Seeded
   products have none, so they can change at once. `priceUpdatedAt`, shown by the API, is set
   at the same time.

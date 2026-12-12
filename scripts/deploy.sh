@@ -15,6 +15,8 @@
 # Requires BUDGET_ALERT_EMAIL in the environment: the bootstrap stack creates a monthly
 # cost budget that emails this address. Keeping it out of the repository keeps it private.
 # API_ALLOWED_CIDR optionally overrides the address allowed to call the API.
+# PRICING_MODE optionally overrides the pricing mode of environments.json (standard or demo);
+# the stack refuses demo for pr.
 #
 # Usage:
 #   ./scripts/deploy.sh np
@@ -256,8 +258,16 @@ info "API access allowed from ${ALLOWED_CIDR}"
 # while-read instead of mapfile: macOS ships bash 3.2, which has no mapfile.
 MAIN_PARAMETERS=()
 while IFS= read -r parameter; do
+  if [[ -n "${PRICING_MODE:-}" && "$parameter" == PricingMode=* ]]; then
+    continue
+  fi
   MAIN_PARAMETERS+=("$parameter")
 done < <(environment_parameters)
+if [[ -n "${PRICING_MODE:-}" ]]; then
+  MAIN_PARAMETERS+=("PricingMode=${PRICING_MODE}")
+fi
+PRICING_MODE_IN_USE=$(printf '%s\n' "${MAIN_PARAMETERS[@]}" | sed -n 's/^PricingMode=//p')
+info "Pricing mode: ${PRICING_MODE_IN_USE:-standard}"
 MAIN_PARAMETERS+=(
   "ArtifactsBucketName=${ARTIFACTS_BUCKET}"
   "ApiAllowedCidr=${ALLOWED_CIDR}"
