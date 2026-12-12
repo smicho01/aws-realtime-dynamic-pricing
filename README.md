@@ -113,6 +113,7 @@ docs/           Build plan, deployment guide, command reference, ADRs
 export BUDGET_ALERT_EMAIL=you@example.com   # monthly cost alert, kept out of the repository
 ./scripts/check.sh                          # build, all tests and lint before a push
 ./scripts/deploy.sh np                      # plan, approve with "yes", apply
+python3 traffic/generate.py --api-url "$API_URL" --hot-product p-007   # simulated shoppers
 ./scripts/destroy.sh np                     # remove the environment when you stop working
 ```
 
@@ -125,6 +126,7 @@ Details in [docs/deployment.md](docs/deployment.md).
 - [docs/commands.md](docs/commands.md): command reference
 - [docs/api/openapi.yaml](docs/api/openapi.yaml): API contract (OpenAPI 3.1), also served at `/v3/api-docs` and `/swagger-ui.html`
 - [docs/adr/](docs/adr/): architecture decision records
+- [docs/integration.md](docs/integration.md): how a real shop plugs in (events, prices, price_changed)
 
 ## Origins
 
