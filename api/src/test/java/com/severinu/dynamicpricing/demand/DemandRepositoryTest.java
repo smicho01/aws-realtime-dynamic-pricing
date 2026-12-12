@@ -24,7 +24,7 @@ class DemandRepositoryTest {
 
     private final DynamoDbClient dynamoDb = mock(DynamoDbClient.class);
     private final DemandRepository repository =
-            new DemandRepository(dynamoDb, new DynamoDbProperties("eu-west-2", "products", "demand"));
+            new DemandRepository(dynamoDb, new DynamoDbProperties("eu-west-2", "products", "demand", "price-history"));
 
     @Test
     void readsTheRangeUpToTheCurrentMinuteAndFillsQuietMinutesWithZeros() {

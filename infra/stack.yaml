@@ -134,8 +134,9 @@ Resources:
           CidrIp: !Ref ApiAllowedCidr
           Description: API access
 
-  # Role of the API instance: read this environment's products and demand tables, publish to
-  # this environment's events stream, read this environment's jar, and be managed through SSM.
+  # Role of the API instance: read this environment's products, demand and price-history tables,
+  # publish to this environment's events stream, read this environment's jar, and be managed
+  # through SSM.
   # The AWS SDK in the API picks these credentials up automatically, so no access keys exist
   # anywhere. Read-only on the table on purpose: only the pricing function changes prices.
   ApiRole:
@@ -163,7 +164,9 @@ Resources:
                 Resource: !GetAtt ProductsTable.Arn
               - Effect: Allow
                 Action: dynamodb:Query
-                Resource: !GetAtt DemandTable.Arn
+                Resource:
+                  - !GetAtt DemandTable.Arn
+                  - !GetAtt PriceHistoryTable.Arn
               - Effect: Allow
                 Action:
                   - kinesis:PutRecord
@@ -262,6 +265,31 @@ Resources:
         - AttributeName: productId
           KeyType: HASH
         - AttributeName: minute
+          KeyType: RANGE
+      TimeToLiveSpecification:
+        AttributeName: expiresAt
+        Enabled: true
+      DeletionProtectionEnabled: !If [ShouldProtectData, true, false]
+
+  # Every price change of every product, written by the pricing function in the same
+  # transaction as the new price, read by the API for the price chart. Sort key "changedAt"
+  # (2026-12-12T11:48:26.559Z, always three decimals so it sorts as text) gives the changes of
+  # one product in time order with a single Query. Items expire after 7 days through TTL; the
+  # long-term record is the price_changed event in the stream and, later, the data lake.
+  PriceHistoryTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub ${ProjectName}-${Environment}-price-history
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: productId
+          AttributeType: S
+        - AttributeName: changedAt
+          AttributeType: S
+      KeySchema:
+        - AttributeName: productId
+          KeyType: HASH
+        - AttributeName: changedAt
           KeyType: RANGE
       TimeToLiveSpecification:
         AttributeName: expiresAt
@@ -404,8 +432,10 @@ Resources:
         OnFailure:
           Destination: !GetAtt DemandCounterDeadLetterQueue.Arn
 
-  # Execution role of the pricing function: scan products and write their prices, read the
-  # demand, publish price changes to the stream, write logs. Nothing else.
+  # Execution role of the pricing function: scan products and write their prices, record each
+  # change in the price history, read the demand, publish price changes to the stream, write
+  # logs. Nothing else. A transaction needs no extra action: DynamoDB checks the permission of
+  # each write inside it (UpdateItem on products, PutItem on price-history).
   PricingRole:
     Type: AWS::IAM::Role
     Properties:
@@ -428,6 +458,9 @@ Resources:
                   - dynamodb:Scan
                   - dynamodb:UpdateItem
                 Resource: !GetAtt ProductsTable.Arn
+              - Effect: Allow
+                Action: dynamodb:PutItem
+                Resource: !GetAtt PriceHistoryTable.Arn
               - Effect: Allow
                 Action: dynamodb:Query
                 Resource: !GetAtt DemandTable.Arn
@@ -465,6 +498,7 @@ Resources:
         Variables:
           PRODUCTS_TABLE_NAME: !Ref ProductsTable
           DEMAND_TABLE_NAME: !Ref DemandTable
+          PRICE_HISTORY_TABLE_NAME: !Ref PriceHistoryTable
           EVENTS_STREAM_NAME: !Ref EventsStream
           PRICING_MODE: !Ref PricingMode
           PRICING_COOLDOWN_MINUTES: !If [IsDemoPricing, "1", "10"]
@@ -566,6 +600,8 @@ Outputs:
     Value: !Ref DemandTable
   ProcessedEventsTableName:
     Value: !Ref ProcessedEventsTable
+  PriceHistoryTableName:
+    Value: !Ref PriceHistoryTable
   DemandCounterFunctionName:
     Value: !Ref DemandCounterFunction
   DemandCounterVersion:

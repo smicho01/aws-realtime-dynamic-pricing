@@ -21,6 +21,7 @@ app:
     region: ${AWS_REGION:eu-west-2}
     products-table: ${PRODUCTS_TABLE_NAME:realtime-dynamic-pricing-${app.environment}-products}
     demand-table: ${DEMAND_TABLE_NAME:realtime-dynamic-pricing-${app.environment}-demand}
+    price-history-table: ${PRICE_HISTORY_TABLE_NAME:realtime-dynamic-pricing-${app.environment}-price-history}
   kinesis:
     region: ${AWS_REGION:eu-west-2}
     stream-name: ${EVENTS_STREAM_NAME:realtime-dynamic-pricing-${app.environment}-events}

@@ -5,8 +5,13 @@ import com.severinu.dynamicpricing.pricing.ProductPricingState;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
 import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedException;
+import software.amazon.awssdk.services.dynamodb.model.Put;
 import software.amazon.awssdk.services.dynamodb.model.ScanRequest;
 import software.amazon.awssdk.services.dynamodb.model.ScanResponse;
+import software.amazon.awssdk.services.dynamodb.model.TransactWriteItem;
+import software.amazon.awssdk.services.dynamodb.model.TransactWriteItemsRequest;
+import software.amazon.awssdk.services.dynamodb.model.TransactionCanceledException;
+import software.amazon.awssdk.services.dynamodb.model.Update;
 import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest;
 
 import java.math.BigDecimal;
@@ -18,7 +23,8 @@ import java.util.Map;
 import java.util.stream.Collectors;
 
 /**
- * Reads products from the products table and writes new prices back.
+ * Reads products from the products table and writes new prices back, together with their entry
+ * in the price history.
  *
  * <p>Price updates use optimistic locking: every item carries a {@code version} number, and an
  * update is applied only when the version is still the one that was read, incrementing it in
@@ -29,6 +35,10 @@ import java.util.stream.Collectors;
  * {@code scoreUpdatedAt}), which the API sorts by for trending products. Trending and pricing
  * therefore use the same signal. The score is written only when it changed, so quiet products
  * cost no writes, and {@code scoreUpdatedAt} is the time of the last change.
+ *
+ * <p>A price change is one DynamoDB transaction of two writes: the new price on the product and
+ * the change in the price-history table. Both happen or neither does, so the price chart can
+ * never miss a change or show one that was rejected by the version check.
  */
 public class ProductCatalog {
 
@@ -46,13 +56,16 @@ public class ProductCatalog {
             ATTRIBUTES.stream().map(name -> "#" + name).collect(Collectors.joining(", "));
 
     private static final int PRICE_SCALE = 2;
+    private static final String CONDITIONAL_CHECK_FAILED = "ConditionalCheckFailed";
 
     private final DynamoDbClient dynamoDb;
     private final String tableName;
+    private final String historyTableName;
 
-    public ProductCatalog(DynamoDbClient dynamoDb, String tableName) {
+    public ProductCatalog(DynamoDbClient dynamoDb, String tableName, String historyTableName) {
         this.dynamoDb = dynamoDb;
         this.tableName = tableName;
+        this.historyTableName = historyTableName;
     }
 
     /**
@@ -76,38 +89,67 @@ public class ProductCatalog {
     }
 
     /**
-     * Writes the new price of a decision that changes the price.
+     * Writes the new price of a decision that changes the price and records the change in the
+     * price history, in one transaction.
+     *
+     * <p>When the version check fails, DynamoDB cancels the whole transaction and reports a
+     * reason per write; {@code ConditionalCheckFailed} on the product means it changed since it
+     * was read. Any other cancellation (throttling, a conflicting transaction) is an AWS error
+     * and is rethrown, so the run counts it as an error and prices the product again next minute.
      *
      * @return false when the product changed since it was read, so nothing was written
      */
     public boolean updatePrice(PricedProduct product, PricingDecision decision) {
         String decidedAt = decision.decidedAt().toString();
         try {
-            dynamoDb.updateItem(UpdateItemRequest.builder()
-                    .tableName(tableName)
-                    .key(Map.of("productId", AttributeValue.fromS(product.productId())))
-                    .updateExpression("SET #currentPrice = :newPrice, #priceUpdatedAt = :decidedAt, "
-                            + "#lastPriceChangeAt = :decidedAt, #demandScore = :score, #scoreUpdatedAt = :decidedAt, "
-                            + "#version = #version + :one")
-                    .conditionExpression("#version = :expectedVersion")
-                    .expressionAttributeNames(Map.of(
-                            "#currentPrice", "currentPrice",
-                            "#priceUpdatedAt", "priceUpdatedAt",
-                            "#lastPriceChangeAt", "lastPriceChangeAt",
-                            "#demandScore", "demandScore",
-                            "#scoreUpdatedAt", "scoreUpdatedAt",
-                            "#version", "version"))
-                    .expressionAttributeValues(Map.of(
-                            ":newPrice", AttributeValue.fromN(decision.newPrice().toPlainString()),
-                            ":decidedAt", AttributeValue.fromS(decidedAt),
-                            ":score", AttributeValue.fromN(Long.toString(decision.demandScore())),
-                            ":one", AttributeValue.fromN("1"),
-                            ":expectedVersion", AttributeValue.fromN(Long.toString(product.version()))))
+            dynamoDb.transactWriteItems(TransactWriteItemsRequest.builder()
+                    .transactItems(
+                            TransactWriteItem.builder().update(priceUpdate(product, decision, decidedAt)).build(),
+                            TransactWriteItem.builder().put(historyEntry(product, decision)).build())
                     .build());
             return true;
-        } catch (ConditionalCheckFailedException e) {
-            return false;
+        } catch (TransactionCanceledException e) {
+            if (productChanged(e)) {
+                return false;
+            }
+            throw e;
         }
+    }
+
+    private Update priceUpdate(PricedProduct product, PricingDecision decision, String decidedAt) {
+        return Update.builder()
+                .tableName(tableName)
+                .key(Map.of("productId", AttributeValue.fromS(product.productId())))
+                .updateExpression("SET #currentPrice = :newPrice, #priceUpdatedAt = :decidedAt, "
+                        + "#lastPriceChangeAt = :decidedAt, #demandScore = :score, #scoreUpdatedAt = :decidedAt, "
+                        + "#version = #version + :one")
+                .conditionExpression("#version = :expectedVersion")
+                .expressionAttributeNames(Map.of(
+                        "#currentPrice", "currentPrice",
+                        "#priceUpdatedAt", "priceUpdatedAt",
+                        "#lastPriceChangeAt", "lastPriceChangeAt",
+                        "#demandScore", "demandScore",
+                        "#scoreUpdatedAt", "scoreUpdatedAt",
+                        "#version", "version"))
+                .expressionAttributeValues(Map.of(
+                        ":newPrice", AttributeValue.fromN(decision.newPrice().toPlainString()),
+                        ":decidedAt", AttributeValue.fromS(decidedAt),
+                        ":score", AttributeValue.fromN(Long.toString(decision.demandScore())),
+                        ":one", AttributeValue.fromN("1"),
+                        ":expectedVersion", AttributeValue.fromN(Long.toString(product.version()))))
+                .build();
+    }
+
+    private Put historyEntry(PricedProduct product, PricingDecision decision) {
+        return Put.builder()
+                .tableName(historyTableName)
+                .item(PriceHistoryItem.from(decision, product.version() + 1))
+                .build();
+    }
+
+    private static boolean productChanged(TransactionCanceledException e) {
+        return e.hasCancellationReasons()
+                && CONDITIONAL_CHECK_FAILED.equals(e.cancellationReasons().getFirst().code());
     }
 
     /**

@@ -38,8 +38,8 @@ public class StartupInfoLogger {
 
     @EventListener(ApplicationReadyEvent.class)
     public void logTarget() {
-        log.info("Version: {} | Environment: {} | Products table: {} | Demand table: {} | Events stream: {} | region: {}",
+        log.info("Version: {} | Environment: {} | Tables: {}, {}, {} | Events stream: {} | region: {}",
                 version, environment, dynamoDbProperties.productsTable(), dynamoDbProperties.demandTable(),
-                kinesisProperties.streamName(), dynamoDbProperties.region());
+                dynamoDbProperties.priceHistoryTable(), kinesisProperties.streamName(), dynamoDbProperties.region());
     }
 }

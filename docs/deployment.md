@@ -74,7 +74,7 @@ Every resource name contains the environment code, for example
 | Stack | Template | Contents |
 |---|---|---|
 | `realtime-dynamic-pricing-bootstrap` | `infra/bootstrap.yaml` | Artifacts bucket (Lambda code, API jar), monthly cost budget with email alerts. Shared by all environments. |
-| `realtime-dynamic-pricing-<env>` | `infra/stack.yaml` | Everything the environment runs: SSM parameter marking the environment, DynamoDB `products`, `demand` and `processed-events` tables, Kinesis `events` stream, API on EC2 with its security group and role, `demand-counter` Lambda with its event source mapping and dead-letter queue, `pricing` Lambda with its schedule. It grows step by step. |
+| `realtime-dynamic-pricing-<env>` | `infra/stack.yaml` | Everything the environment runs: SSM parameter marking the environment, DynamoDB `products`, `demand`, `processed-events` and `price-history` tables, Kinesis `events` stream, API on EC2 with its security group and role, `demand-counter` Lambda with its event source mapping and dead-letter queue, `pricing` Lambda with its schedule. It grows step by step. |
 
 ## Deploy
 
@@ -140,8 +140,8 @@ Every environment runs the API on its own EC2 instance:
   the detected address. No port 22.
 - **Access**: AWS Systems Manager. `aws ssm start-session` opens a shell through the AWS API,
   controlled by IAM and logged in CloudTrail. No SSH keys exist.
-- **Role**: read-only access to this environment's products table, `Query` on its demand table
-  (for the demand chart), publishing to this
+- **Role**: read-only access to this environment's products table, `Query` on its demand and
+  price-history tables (for the charts), publishing to this
   environment's events stream, read access to this environment's jar, SSM. The AWS SDK in the API uses these credentials automatically.
 - **Startup**: user data runs once on first boot. It installs Java 21 (Amazon Corretto) and the
   systemd service `dynamic-pricing-api`, which runs as the unprivileged user `pricingapi` with
@@ -234,6 +234,12 @@ change per 10 minutes, always between 90 % and 130 % of the base price.
   start at about the same second every minute with a few milliseconds of jitter, and counting
   from the exact instant let a run that started slightly early miss its turn (11 minutes instead
   of 10, or every other minute in demo mode).
+- **Price history**: each price change is one DynamoDB transaction (`TransactWriteItems`) of two
+  writes: the new price on the product, with the version check, and an item in the
+  `price-history` table (key `productId` + `changedAt`, 7 days TTL). Both happen or neither does,
+  so the price chart in the API (`GET /products/{id}/price-history`) never misses a change or
+  shows one that lost the version check. A transaction costs two write units per write instead
+  of one; at a few changes a minute that is still fractions of a cent.
 - **Known gap**: the price update and the stream put are two writes. The SDK retries a failed
   put; if it still fails, the price has changed but the audit trail misses that event. The run
   then logs `Price change not published` and ends as a Lambda error. An outbox through DynamoDB

@@ -21,7 +21,7 @@ import static org.mockito.Mockito.verify;
 class ProductCatalogTest {
 
     private final DynamoDbClient dynamoDb = mock(DynamoDbClient.class);
-    private final ProductCatalog catalog = new ProductCatalog(dynamoDb, "products");
+    private final ProductCatalog catalog = new ProductCatalog(dynamoDb, "products", "price-history");
 
     @Test
     void readsEveryPageOfTheTable() {

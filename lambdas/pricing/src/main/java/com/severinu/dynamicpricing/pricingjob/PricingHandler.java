@@ -83,7 +83,8 @@ public class PricingHandler implements RequestStreamHandler {
                 "floorPercent", percent(rules.floorRatio()),
                 "ceilingPercent", percent(rules.ceilingRatio()));
         return new PricingJob(
-                new ProductCatalog(dynamoDb, requiredEnv("PRODUCTS_TABLE_NAME")),
+                new ProductCatalog(dynamoDb, requiredEnv("PRODUCTS_TABLE_NAME"),
+                        requiredEnv("PRICE_HISTORY_TABLE_NAME")),
                 new DemandReader(dynamoDb, requiredEnv("DEMAND_TABLE_NAME")),
                 new PricingEngine(rules),
                 new PriceChangePublisher(kinesis, requiredEnv("EVENTS_STREAM_NAME")),

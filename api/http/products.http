@@ -13,6 +13,9 @@ GET {{baseUrl}}/products/trending?limit=0
 ### Demand per minute for the chart, last 60 minutes by default (1 to 120)
 GET {{baseUrl}}/products/p-005/demand?minutes=15
 
+### Price changes for the chart, last 24 hours by default (1 to 168)
+GET {{baseUrl}}/products/p-005/price-history?hours=2
+
 ### Product that does not exist: 404 with a problem detail body
 GET {{baseUrl}}/products/p-999
 

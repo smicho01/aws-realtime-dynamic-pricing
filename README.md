@@ -61,7 +61,8 @@ reason, so a SQL query can answer "why did this product cost 12 % more at 14:32?
 ```
   traffic generator (Python, behaves like shoppers' browsers)
                  |
-                 |  GET /products, /products/{id}, /products/trending, /products/{id}/demand
+                 |  GET /products, /products/{id}, /products/trending,
+                 |      /products/{id}/demand, /products/{id}/price-history
                  |  POST /events  (view / cart / order)
                  v
      +-----------------------+   PutRecords (key=productId)   +--------------------------+

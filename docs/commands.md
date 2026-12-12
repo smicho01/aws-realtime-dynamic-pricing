@@ -388,6 +388,19 @@ aws logs tail "/aws/lambda/$PRICING_FUNCTION" --follow --format short
 aws logs tail "/aws/lambda/$PRICING_FUNCTION" --since 1h --filter-pattern '"Price changed"'
 ```
 
+### Read the price history of one product
+
+```bash
+aws dynamodb query --table-name "realtime-dynamic-pricing-${ENV}-price-history" \
+  --key-condition-expression "productId = :p" \
+  --expression-attribute-values '{":p":{"S":"p-005"}}' \
+  --query "Items[].[changedAt.S, previousPrice.N, newPrice.N, demandScore.N]" --output table
+curl -s "$API_URL/products/p-005/price-history?hours=2" | jq -c '.changes[] | [.changedAt, .previousPrice, .newPrice, .demandScore]'
+```
+
+Every change is in the table and in the stream: the table feeds the chart (7 days, TTL), the
+`price_changed` event is the long-term audit trail.
+
 ### Read the price changes in the stream
 
 ```bash
@@ -477,7 +490,7 @@ Uses your local AWS credentials (the same as the AWS CLI) and reads
 log shows what it targets:
 
 ```
-Version: 0.4.0-SNAPSHOT | Environment: np | Products table: realtime-dynamic-pricing-np-products | Demand table: realtime-dynamic-pricing-np-demand | Events stream: realtime-dynamic-pricing-np-events | region: eu-west-2
+Version: 0.5.0-SNAPSHOT | Environment: np | Tables: realtime-dynamic-pricing-np-products, realtime-dynamic-pricing-np-demand, realtime-dynamic-pricing-np-price-history | Events stream: realtime-dynamic-pricing-np-events | region: eu-west-2
 ```
 
 ### Override configuration with environment variables
@@ -548,10 +561,13 @@ curl -s "$API_URL/products" | jq length
 curl -s "$API_URL/products/p-001" | jq
 curl -s "$API_URL/products/trending" | jq
 curl -s "$API_URL/products/p-005/demand?minutes=15" | jq -c '.minutes[] | [.minute, .views, .carts, .orders, .score]'
+curl -s "$API_URL/products/p-005/price-history?hours=2" | jq
 ```
 
 `/demand` returns every minute of the range, oldest first, quiet minutes as zeros, so a chart
 can draw it as is. `minutes` is 1 to 120 (default 60), because the demand table keeps 2 hours.
+`/price-history` returns base price, current price and the changes since `hours` ago, oldest
+first. `hours` is 1 to 168 (default 24), because the price-history table keeps 7 days.
 
 For the IntelliJ HTTP client, put the address in `api/http/http-client.private.env.json`
 (ignored by git) under an environment named `np`.

@@ -7,12 +7,18 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
+import software.amazon.awssdk.services.dynamodb.model.CancellationReason;
 import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedException;
+import software.amazon.awssdk.services.dynamodb.model.Put;
 import software.amazon.awssdk.services.dynamodb.model.ProvisionedThroughputExceededException;
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest;
 import software.amazon.awssdk.services.dynamodb.model.QueryResponse;
 import software.amazon.awssdk.services.dynamodb.model.ScanRequest;
 import software.amazon.awssdk.services.dynamodb.model.ScanResponse;
+import software.amazon.awssdk.services.dynamodb.model.TransactWriteItemsRequest;
+import software.amazon.awssdk.services.dynamodb.model.TransactWriteItemsResponse;
+import software.amazon.awssdk.services.dynamodb.model.TransactionCanceledException;
+import software.amazon.awssdk.services.dynamodb.model.Update;
 import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest;
 import software.amazon.awssdk.services.dynamodb.model.UpdateItemResponse;
 import software.amazon.awssdk.services.kinesis.KinesisClient;
@@ -43,7 +49,7 @@ class PricingJobTest {
     private final DynamoDbClient dynamoDb = mock(DynamoDbClient.class);
     private final KinesisClient kinesis = mock(KinesisClient.class);
     private final PricingJob job = new PricingJob(
-            new ProductCatalog(dynamoDb, "products"),
+            new ProductCatalog(dynamoDb, "products", "price-history"),
             new DemandReader(dynamoDb, "demand"),
             new PricingEngine(PricingRules.defaults()),
             new PriceChangePublisher(kinesis, "events"),
@@ -61,7 +67,8 @@ class PricingJobTest {
         assertThat(summary.raised()).isEqualTo(1);
         assertThat(summary.failed()).isFalse();
 
-        UpdateItemRequest update = capturedUpdate();
+        Update update = capturedPriceUpdate();
+        assertThat(update.tableName()).isEqualTo("products");
         assertThat(update.key().get("productId").s()).isEqualTo("p-001");
         assertThat(update.conditionExpression()).isEqualTo("#version = :expectedVersion");
         assertThat(update.expressionAttributeNames()).containsEntry("#version", "version");
@@ -98,7 +105,7 @@ class PricingJobTest {
         PricingRunSummary summary = job.run();
 
         assertThat(summary.lowered()).isEqualTo(1);
-        assertThat(capturedUpdate().expressionAttributeValues().get(":newPrice").n()).isEqualTo("114.00");
+        assertThat(capturedPriceUpdate().expressionAttributeValues().get(":newPrice").n()).isEqualTo("114.00");
     }
 
     @Test
@@ -138,6 +145,43 @@ class PricingJobTest {
         assertThat(updates.getAllValues())
                 .allSatisfy(update -> assertThat(update.updateExpression()).doesNotContain("currentPrice"));
         verify(kinesis, never()).putRecord(any(PutRecordRequest.class));
+        verify(dynamoDb, never()).transactWriteItems(any(TransactWriteItemsRequest.class));
+    }
+
+    @Test
+    void recordsThePriceChangeInTheHistoryInTheSameTransaction() {
+        givenProducts(product("p-001", "100", 50, 50, 3));
+        givenDemand("p-001", minute(40, 10, 0), minute(20, 0, 1));
+        givenUpdatesSucceed();
+        given(kinesis.putRecord(any(PutRecordRequest.class))).willReturn(PutRecordResponse.builder().build());
+
+        job.run();
+
+        TransactWriteItemsRequest transaction = capturedTransaction();
+        assertThat(transaction.transactItems()).hasSize(2);
+        Put history = transaction.transactItems().get(1).put();
+        assertThat(history.tableName()).isEqualTo("price-history");
+        assertThat(history.item())
+                .containsEntry("productId", AttributeValue.fromS("p-001"))
+                .containsEntry("changedAt", AttributeValue.fromS("2026-12-10T14:00:30.123Z"))
+                .containsEntry("previousPrice", AttributeValue.fromN("100.00"))
+                .containsEntry("newPrice", AttributeValue.fromN("105.00"))
+                .containsEntry("targetPrice", AttributeValue.fromN("110.00"))
+                .containsEntry("demandScore", AttributeValue.fromN("100"))
+                .containsEntry("outcome", AttributeValue.fromS("PRICE_RAISED"))
+                .containsEntry("productVersion", AttributeValue.fromN("4"))
+                .containsEntry("expiresAt", AttributeValue.fromN(Long.toString(
+                        Instant.parse("2026-12-17T14:00:30Z").getEpochSecond())));
+        assertThat(history.item().get("reason").s()).contains("price raised from 100.00 to 105.00");
+    }
+
+    @Test
+    void keepsThreeDecimalsInTheHistoryKeySoItSortsAsText() {
+        var decision = new PricingEngine(PricingRules.defaults()).decide(
+                ProductCatalog.toProduct(product("p-001", "100.00", 50, 50, 3)).state(),
+                new DemandCounts(100, 0, 0), Instant.parse("2026-12-10T14:00:30Z"));
+
+        assertThat(PriceHistoryItem.from(decision, 4).get("changedAt").s()).isEqualTo("2026-12-10T14:00:30.000Z");
     }
 
     @Test
@@ -191,8 +235,7 @@ class PricingJobTest {
     void doesNotPublishWhenTheProductChangedDuringTheRun() {
         givenProducts(product("p-001", "100.00", 50, 50, 3));
         givenDemand("p-001", minute(200, 0, 0));
-        given(dynamoDb.updateItem(any(UpdateItemRequest.class)))
-                .willThrow(ConditionalCheckFailedException.builder().message("version changed").build());
+        given(dynamoDb.transactWriteItems(any(TransactWriteItemsRequest.class))).willThrow(canceled("ConditionalCheckFailed"));
 
         PricingRunSummary summary = job.run();
 
@@ -200,6 +243,20 @@ class PricingJobTest {
         assertThat(summary.raised()).isZero();
         assertThat(summary.scoresUpdated()).isZero();
         assertThat(summary.failed()).isFalse();
+        verify(kinesis, never()).putRecord(any(PutRecordRequest.class));
+    }
+
+    @Test
+    void countsATransactionCanceledForAnotherReasonAsAnError() {
+        givenProducts(product("p-001", "100.00", 50, 50, 3));
+        givenDemand("p-001", minute(200, 0, 0));
+        given(dynamoDb.transactWriteItems(any(TransactWriteItemsRequest.class))).willThrow(canceled("ThrottlingError"));
+
+        PricingRunSummary summary = job.run();
+
+        assertThat(summary.errors()).isEqualTo(1);
+        assertThat(summary.conflicts()).isZero();
+        assertThat(summary.failed()).isTrue();
         verify(kinesis, never()).putRecord(any(PutRecordRequest.class));
     }
 
@@ -248,6 +305,27 @@ class PricingJobTest {
 
     private void givenUpdatesSucceed() {
         given(dynamoDb.updateItem(any(UpdateItemRequest.class))).willReturn(UpdateItemResponse.builder().build());
+        given(dynamoDb.transactWriteItems(any(TransactWriteItemsRequest.class)))
+                .willReturn(TransactWriteItemsResponse.builder().build());
+    }
+
+    private TransactWriteItemsRequest capturedTransaction() {
+        ArgumentCaptor<TransactWriteItemsRequest> captor = ArgumentCaptor.forClass(TransactWriteItemsRequest.class);
+        verify(dynamoDb).transactWriteItems(captor.capture());
+        return captor.getValue();
+    }
+
+    private Update capturedPriceUpdate() {
+        return capturedTransaction().transactItems().getFirst().update();
+    }
+
+    private static TransactionCanceledException canceled(String productReason) {
+        return TransactionCanceledException.builder()
+                .message("Transaction cancelled")
+                .cancellationReasons(
+                        CancellationReason.builder().code(productReason).build(),
+                        CancellationReason.builder().code("None").build())
+                .build();
     }
 
     private UpdateItemRequest capturedUpdate() {

@@ -341,8 +341,11 @@ demand table) returns views, carts, orders and score per minute, quiet minutes a
 an unknown product. The API role gets `Query` on the demand table.
 Verify: after a burst, the current minute shows the burst and the score matches the pricing.
 
-**13d. Price history.** Table `price-history` (productId, changedAt, TTL), written by the pricing
-Lambda in the same transaction as the price, and `GET /products/{id}/price-history`.
+**13d. Price history.** Table `price-history` (productId, changedAt with three decimals, 7 days
+TTL), written by the pricing Lambda in the same `TransactWriteItems` as the price, and
+`GET /products/{id}/price-history?hours=24` (1 to 168) with base price, current price and the
+changes oldest first.
+Verify: after a burst, the table, the API and the `price_changed` events show the same changes.
 
 ---
 
