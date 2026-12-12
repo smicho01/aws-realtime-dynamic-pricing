@@ -378,16 +378,20 @@ Verify: a preflight from `http://localhost:5173` gets `Access-Control-Allow-Orig
 origin gets `403`.
 
 **14d. Writes protected in `pr`.** An API key header on `POST /events`, the key in SSM
-Parameter Store (SecureString); a product import script instead of the seed in `pr`.
+Parameter Store (SecureString); a product import script instead of the seed in `pr`. Done right
+before step 21, the first deploy of `pr`: until then no environment needs it.
 
 ### Step 15. Traffic generator
 
 **Goal:** realistic shopper traffic from the outside, like browsers.
 
-**Create:** `traffic/generate.py` (Python 3, `requests` or `httpx`, no AWS SDK):
+**Create:** `traffic/generate.py` (Python 3.9+, standard library only, no AWS SDK), with unit
+tests in `traffic/test_generate.py` run by `scripts/check.sh`:
 - Sessions with a Zipf-like product popularity, funnel drop-off (for example view 100 %,
   cart 8 %, order 2 %), related products in the same category.
-- Options: `--api-url`, `--sessions-per-minute`, `--duration`, `--hot-product <id>`.
+- Options: `--api-url`, `--sessions-per-minute`, `--duration`, `--hot-product <id>`,
+  `--hot-share`, `--seed`, `--dry-run`.
+- Events in batches every 5 seconds; `503` and network errors retried with the same event ids.
 - Prints a summary per minute (events sent, errors, top products).
 
 **Verify:** run with `--hot-product p-007` for 20 minutes and watch its price and trending

@@ -4,8 +4,9 @@
 #   2. Syntax of the shell scripts (bash -n)
 #   3. Lint of the shell scripts (shellcheck)
 #   4. Lint of the CloudFormation templates (cfn-lint)
+#   5. Traffic generator tests (python3)
 #
-# A missing optional tool (shellcheck, cfn-lint) skips its check with a warning instead of
+# A missing optional tool (shellcheck, cfn-lint, python3) skips its check with a warning instead of
 # failing. Every check runs even after one fails; the summary lists the failures and the script
 # exits with 1 if there are any.
 #
@@ -58,6 +59,12 @@ if command -v cfn-lint >/dev/null 2>&1; then
   run_check "CloudFormation lint" cfn-lint infra/bootstrap.yaml infra/stack.yaml
 else
   skip_check "CloudFormation lint" cfn-lint
+fi
+
+if command -v python3 >/dev/null 2>&1; then
+  run_check "Traffic generator tests" python3 -m unittest discover -s traffic
+else
+  skip_check "Traffic generator tests" python3
 fi
 
 if [[ -n "$skipped_checks" ]]; then

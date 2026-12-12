@@ -24,6 +24,7 @@ export BOOTSTRAP_STACK=realtime-dynamic-pricing-bootstrap
 - [Kinesis Data Stream](#kinesis-data-stream)
 - [Demand counter Lambda](#demand-counter-lambda)
 - [Pricing Lambda](#pricing-lambda)
+- [Traffic generator](#traffic-generator)
 - [Java build](#java-build)
 - [Spring Boot API](#spring-boot-api)
 - [API contract (OpenAPI)](#api-contract-openapi)
@@ -436,6 +437,31 @@ aws lambda delete-function-concurrency --function-name "$PRICING_FUNCTION"   # r
 
 Reserved concurrency 0 lets no invocation run, so the schedule's calls are dropped and prices
 freeze. Handy for checking prices by hand. Remember to resume; `destroy.sh` removes it anyway.
+
+## Traffic generator
+
+`traffic/generate.py` simulates shoppers through the API: Zipf-like popularity, related
+products of the same category, about 8 % of sessions add to cart and 2 % order. Standard
+library only, any Python 3.9+.
+
+```bash
+python3 traffic/generate.py --dry-run --duration 1                      # sample events, sends nothing
+python3 traffic/generate.py --api-url "$API_URL" --duration 20          # 60 sessions per minute
+python3 traffic/generate.py --sessions-per-minute 120 --hot-product p-007 --duration 20
+```
+
+One line per minute: sessions, events by type, requests, retries, rejected events, the top three
+products and, with `--hot-product`, its current price. `--hot-share` (default 0.3) is the share
+of sessions that land on the hot product, `--seed` fixes the popularity ranking, `--duration 0`
+runs until Ctrl+C.
+
+Watch the effect in a second terminal:
+
+```bash
+watch -n 30 "curl -s $API_URL/products/trending?limit=5 | jq -c '.[] | {productId, demandScore, currentPrice}'"
+```
+
+Tests: `python3 -m unittest discover -s traffic -v` (also part of `scripts/check.sh`).
 
 ## Java build
 

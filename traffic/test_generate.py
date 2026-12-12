@@ -1,0 +1,148 @@
+"""Tests of the traffic generator. Run: python3 -m unittest discover -s traffic -v"""
+
+from __future__ import annotations
+
+import json
+import random
+import threading
+import unittest
+from collections import Counter
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from unittest import mock
+
+import generate
+from generate import ApiClient, Funnel, MinuteStats, Product, ShopperSimulator
+
+NOW = datetime(2026, 12, 12, 20, 15, 30, 123000, tzinfo=timezone.utc)
+PRODUCTS = generate.dry_run_products()
+
+
+def simulator(hot_product_id: str | None = None, funnel: Funnel = Funnel()) -> ShopperSimulator:
+    return ShopperSimulator(PRODUCTS, funnel, random.Random(7), hot_product_id)
+
+
+def many_sessions(sim: ShopperSimulator, count: int = 20000) -> list[dict]:
+    return [event for _ in range(count) for event in sim.session_events(NOW)]
+
+
+class PopularityTest(unittest.TestCase):
+
+    def test_first_ranks_are_the_most_popular(self):
+        weights = generate.zipf_weights(30, 1.1)
+        self.assertEqual(weights, sorted(weights, reverse=True))
+        self.assertGreater(weights[0], 10 * weights[-1])
+
+    def test_a_few_products_get_most_of_the_views(self):
+        views = Counter(e["productId"] for e in many_sessions(simulator()) if e["type"] == "view")
+        top_five = sum(count for _, count in views.most_common(5))
+        self.assertGreater(top_five / sum(views.values()), 0.4)
+
+    def test_hot_product_gets_its_share_of_landings(self):
+        sim = simulator("p-007")
+        landings = Counter(sim.landing_product().product_id for _ in range(20000))
+        self.assertGreater(landings["p-007"] / 20000, 0.3)
+
+    def test_unknown_hot_product_is_refused(self):
+        with self.assertRaises(ValueError):
+            simulator("p-999")
+
+
+class FunnelTest(unittest.TestCase):
+
+    def test_about_two_percent_of_sessions_end_in_an_order(self):
+        types = Counter(e["type"] for e in many_sessions(simulator()))
+        self.assertAlmostEqual(types["cart"] / 20000, 0.08, delta=0.01)
+        self.assertAlmostEqual(types["order"] / 20000, 0.02, delta=0.005)
+
+    def test_an_order_always_follows_a_cart_of_the_same_product_and_session(self):
+        sim = simulator(funnel=Funnel(cart_rate=1.0, order_rate=1.0, related_view_rate=0.0))
+        events = sim.session_events(NOW)
+        self.assertEqual([e["type"] for e in events], ["view", "cart", "order"])
+        self.assertEqual(len({(e["productId"], e["sessionId"]) for e in events}), 1)
+
+    def test_related_views_stay_in_the_category(self):
+        sim = simulator(funnel=Funnel(cart_rate=0.0, related_view_rate=1.0))
+        categories = {p.product_id: p.category for p in PRODUCTS}
+        for _ in range(200):
+            events = sim.session_events(NOW)
+            self.assertEqual(len({categories[e["productId"]] for e in events}), 1)
+            self.assertEqual(len({e["productId"] for e in events}), len(events))
+
+
+class EventFormatTest(unittest.TestCase):
+
+    def test_event_has_the_fields_of_the_contract(self):
+        event = generate.shopper_event("view", Product("p-005", "electronics"), "s-1", NOW)
+        self.assertEqual(set(event), {"eventId", "type", "productId", "sessionId", "occurredAt"})
+        self.assertEqual(event["occurredAt"], "2026-12-12T20:15:30.123Z")
+
+    def test_large_batches_are_split_at_500(self):
+        sizes = [len(batch) for batch in generate.in_batches([{}] * 1200)]
+        self.assertEqual(sizes, [500, 500, 200])
+
+
+class FakeApi(BaseHTTPRequestHandler):
+    planned_statuses: list[int] = []
+    bodies: list[list[dict]] = []
+
+    def do_POST(self):
+        FakeApi.bodies.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+        status = FakeApi.planned_statuses.pop(0)
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(b"{}")
+
+    def log_message(self, *args):
+        pass
+
+
+class SendEventsTest(unittest.TestCase):
+
+    def setUp(self):
+        self.server = HTTPServer(("127.0.0.1", 0), FakeApi)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.client = ApiClient(f"http://127.0.0.1:{self.server.server_port}")
+        FakeApi.bodies = []
+        sleep = mock.patch("generate.time.sleep")
+        sleep.start()
+        self.addCleanup(sleep.stop)
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+    def test_503_is_retried_with_the_same_event_ids(self):
+        FakeApi.planned_statuses = [503, 503, 202]
+        stats = MinuteStats()
+        events = [generate.shopper_event("view", PRODUCTS[0], "s-1", NOW)]
+
+        self.client.send_events(events, stats)
+
+        self.assertEqual(stats.requests, 3)
+        self.assertEqual(stats.retries, 2)
+        self.assertEqual(stats.rejected_events, 0)
+        self.assertEqual({batch[0]["eventId"] for batch in FakeApi.bodies}, {events[0]["eventId"]})
+
+    def test_400_is_not_retried(self):
+        FakeApi.planned_statuses = [400]
+        stats = MinuteStats()
+
+        self.client.send_events([generate.shopper_event("view", PRODUCTS[0], "s-1", NOW)], stats)
+
+        self.assertEqual(stats.requests, 1)
+        self.assertEqual(stats.rejected_events, 1)
+
+    def test_gives_up_after_the_last_retry(self):
+        FakeApi.planned_statuses = [503, 503, 503, 503]
+        stats = MinuteStats()
+
+        self.client.send_events([generate.shopper_event("view", PRODUCTS[0], "s-1", NOW)], stats)
+
+        self.assertEqual(stats.requests, 4)
+        self.assertEqual(stats.rejected_events, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
