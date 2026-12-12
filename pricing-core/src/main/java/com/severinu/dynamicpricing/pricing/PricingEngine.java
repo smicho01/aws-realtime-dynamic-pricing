@@ -3,6 +3,7 @@ package com.severinu.dynamicpricing.pricing;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 
 /**
  * Decides the price of one product from its demand. Pure function of its inputs: no clock, no I/O,
@@ -15,11 +16,17 @@ import java.time.Instant;
  *   <li>Target multiplier = 1 + elasticity x (ratio - 1), plus the low stock premium when stock is
  *       low and demand above baseline, clamped to [floor, ceiling].</li>
  *   <li>Target price = base price x multiplier, rounded half up to cents.</li>
- *   <li>Cooldown: no change within the cooldown after the last change.</li>
+ *   <li>Cooldown: no change within the cooldown after the minute of the last change.</li>
  *   <li>Step limit: move towards the target by at most the max step of the current price.</li>
  *   <li>Band: the result always lies within [floor, ceiling] of the base price, even when that
  *       needs a bigger step (for example after the base price was lowered).</li>
  * </ol>
+ *
+ * <p>The cooldown counts from the start of the minute of the last change. The scheduler starts
+ * runs at about the same second every minute, give or take a few milliseconds; counted from
+ * the exact instant, a run a few milliseconds early would fall into the cooldown and the change
+ * would slip by a whole minute. Counted from the minute, a 10 minute cooldown means one change
+ * per 10 clock minutes, and a 1 minute cooldown in demo mode really allows a change every run.
  *
  * <p>Limits are rounded inwards (floor up, ceiling down, step limits towards the current price),
  * so rounding to cents can never break a guardrail.
@@ -63,7 +70,7 @@ public class PricingEngine {
         }
 
         Instant nextChangeAllowed = product.lastPriceChange()
-                .map(lastChange -> lastChange.plus(rules.cooldown()))
+                .map(lastChange -> lastChange.truncatedTo(ChronoUnit.MINUTES).plus(rules.cooldown()))
                 .orElse(Instant.MIN);
         if (now.isBefore(nextChangeAllowed)) {
             return unchanged(product, score, ratio, target, DecisionOutcome.COOLDOWN, now,
