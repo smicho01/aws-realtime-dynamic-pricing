@@ -33,6 +33,7 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 class PricingJobTest {
@@ -67,6 +68,9 @@ class PricingJobTest {
         assertThat(update.expressionAttributeValues().get(":expectedVersion").n()).isEqualTo("3");
         assertThat(update.expressionAttributeValues().get(":newPrice").n()).isEqualTo("105.00");
         assertThat(update.expressionAttributeValues().get(":decidedAt").s()).isEqualTo("2026-12-10T14:00:30.123Z");
+        assertThat(update.updateExpression()).contains("#demandScore = :score", "#scoreUpdatedAt = :decidedAt");
+        assertThat(update.expressionAttributeValues().get(":score").n()).isEqualTo("100");
+        assertThat(summary.scoresUpdated()).isEqualTo(1);
 
         ArgumentCaptor<PutRecordRequest> put = ArgumentCaptor.forClass(PutRecordRequest.class);
         verify(kinesis).putRecord(put.capture());
@@ -128,8 +132,59 @@ class PricingJobTest {
         assertThat(summary.unchanged()).isEqualTo(1);
         assertThat(summary.notPriced()).isEqualTo(2);
         assertThat(summary.cooldown()).isEqualTo(1);
-        verify(dynamoDb, never()).updateItem(any(UpdateItemRequest.class));
+        assertThat(summary.scoresUpdated()).isEqualTo(4);
+        ArgumentCaptor<UpdateItemRequest> updates = ArgumentCaptor.forClass(UpdateItemRequest.class);
+        verify(dynamoDb, times(4)).updateItem(updates.capture());
+        assertThat(updates.getAllValues())
+                .allSatisfy(update -> assertThat(update.updateExpression()).doesNotContain("currentPrice"));
         verify(kinesis, never()).putRecord(any(PutRecordRequest.class));
+    }
+
+    @Test
+    void storesChangedScoreWithoutTouchingPriceOrVersion() {
+        Map<String, AttributeValue> item = product("p-001", "100.00", 50, 50, 3);
+        item.put("demandScore", AttributeValue.fromN("20"));
+        givenProducts(item);
+        givenDemand("p-001", minute(50, 0, 0));
+        givenUpdatesSucceed();
+
+        PricingRunSummary summary = job.run();
+
+        assertThat(summary.unchanged()).isEqualTo(1);
+        assertThat(summary.scoresUpdated()).isEqualTo(1);
+        UpdateItemRequest update = capturedUpdate();
+        assertThat(update.updateExpression()).isEqualTo("SET #demandScore = :score, #scoreUpdatedAt = :decidedAt");
+        assertThat(update.conditionExpression()).isEqualTo("attribute_exists(#productId)");
+        assertThat(update.expressionAttributeValues().get(":score").n()).isEqualTo("50");
+        assertThat(update.expressionAttributeValues().get(":decidedAt").s()).isEqualTo("2026-12-10T14:00:30.123Z");
+        verify(kinesis, never()).putRecord(any(PutRecordRequest.class));
+    }
+
+    @Test
+    void skipsTheWriteWhenTheScoreDidNotChange() {
+        Map<String, AttributeValue> item = product("p-001", "100.00", 50, 50, 3);
+        item.put("demandScore", AttributeValue.fromN("50"));
+        givenProducts(item);
+        givenDemand("p-001", minute(50, 0, 0));
+
+        PricingRunSummary summary = job.run();
+
+        assertThat(summary.unchanged()).isEqualTo(1);
+        assertThat(summary.scoresUpdated()).isZero();
+        verify(dynamoDb, never()).updateItem(any(UpdateItemRequest.class));
+    }
+
+    @Test
+    void doesNotCountTheScoreOfAProductDeletedDuringTheRun() {
+        givenProducts(product("p-001", "100.00", 50, 50, 3));
+        givenDemand("p-001", minute(50, 0, 0));
+        given(dynamoDb.updateItem(any(UpdateItemRequest.class)))
+                .willThrow(ConditionalCheckFailedException.builder().message("no such product").build());
+
+        PricingRunSummary summary = job.run();
+
+        assertThat(summary.scoresUpdated()).isZero();
+        assertThat(summary.failed()).isFalse();
     }
 
     @Test
@@ -143,6 +198,7 @@ class PricingJobTest {
 
         assertThat(summary.conflicts()).isEqualTo(1);
         assertThat(summary.raised()).isZero();
+        assertThat(summary.scoresUpdated()).isZero();
         assertThat(summary.failed()).isFalse();
         verify(kinesis, never()).putRecord(any(PutRecordRequest.class));
     }

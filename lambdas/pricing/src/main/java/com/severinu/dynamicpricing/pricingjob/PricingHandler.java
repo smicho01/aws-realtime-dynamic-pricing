@@ -54,6 +54,7 @@ public class PricingHandler implements RequestStreamHandler {
                 "conflicts", summary.conflicts(),
                 "unpublished", summary.unpublished(),
                 "errors", summary.errors(),
+                "scoresUpdated", summary.scoresUpdated(),
                 "durationMs", summary.durationMs());
 
         if (summary.failed()) {

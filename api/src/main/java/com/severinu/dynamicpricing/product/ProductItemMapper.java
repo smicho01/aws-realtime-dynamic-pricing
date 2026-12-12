@@ -14,6 +14,9 @@ import java.util.Map;
  * visible in one place: every attribute name and type is written here. DynamoDB sends
  * numbers as strings ({@code N}), so prices are parsed straight into {@link BigDecimal}
  * without ever passing through a {@code double}.
+ *
+ * <p>{@code demandScore} and {@code scoreUpdatedAt} are written by the pricing job, so a freshly
+ * seeded product does not have them yet; they are optional here.
  */
 final class ProductItemMapper {
 
@@ -30,7 +33,9 @@ final class ProductItemMapper {
                 price(item, "basePrice"),
                 price(item, "currentPrice"),
                 Integer.parseInt(number(item, "stock")),
-                Instant.parse(string(item, "priceUpdatedAt"))
+                Instant.parse(string(item, "priceUpdatedAt")),
+                item.containsKey("demandScore") ? Long.parseLong(number(item, "demandScore")) : 0,
+                item.containsKey("scoreUpdatedAt") ? Instant.parse(string(item, "scoreUpdatedAt")) : null
         );
     }
 

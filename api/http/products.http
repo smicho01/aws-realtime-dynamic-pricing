@@ -4,6 +4,12 @@ GET {{baseUrl}}/products
 ### One product
 GET {{baseUrl}}/products/p-001
 
+### Trending: highest demand score first, products without demand left out
+GET {{baseUrl}}/products/trending?limit=5
+
+### Trending with a limit outside 1..30: 400 with a problem detail body
+GET {{baseUrl}}/products/trending?limit=0
+
 ### Product that does not exist: 404 with a problem detail body
 GET {{baseUrl}}/products/p-999
 

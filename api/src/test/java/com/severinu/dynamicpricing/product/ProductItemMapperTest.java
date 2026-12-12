@@ -24,6 +24,20 @@ class ProductItemMapperTest {
         assertThat(product.currentPrice()).isEqualTo(new BigDecimal("261.45"));
         assertThat(product.stock()).isEqualTo(35);
         assertThat(product.priceUpdatedAt()).isEqualTo(Instant.parse("2026-12-08T15:58:00Z"));
+        assertThat(product.demandScore()).isEqualTo(120);
+        assertThat(product.scoreUpdatedAt()).isEqualTo(Instant.parse("2026-12-12T09:00:00Z"));
+    }
+
+    @Test
+    void treatsAProductWithoutScoreAsQuiet() {
+        Map<String, AttributeValue> item = validItem();
+        item.remove("demandScore");
+        item.remove("scoreUpdatedAt");
+
+        Product product = ProductItemMapper.toProduct(item);
+
+        assertThat(product.demandScore()).isZero();
+        assertThat(product.scoreUpdatedAt()).isNull();
     }
 
     @Test
@@ -57,6 +71,8 @@ class ProductItemMapperTest {
         item.put("baselineDemand", AttributeValue.fromN("50"));
         item.put("version", AttributeValue.fromN("0"));
         item.put("priceUpdatedAt", AttributeValue.fromS("2026-12-08T15:58:00Z"));
+        item.put("demandScore", AttributeValue.fromN("120"));
+        item.put("scoreUpdatedAt", AttributeValue.fromS("2026-12-12T09:00:00Z"));
         return item;
     }
 }
