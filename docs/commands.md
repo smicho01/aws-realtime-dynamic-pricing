@@ -477,7 +477,7 @@ Uses your local AWS credentials (the same as the AWS CLI) and reads
 log shows what it targets:
 
 ```
-Version: 0.3.0-SNAPSHOT | Environment: np | Products table: realtime-dynamic-pricing-np-products | Events stream: realtime-dynamic-pricing-np-events | region: eu-west-2
+Version: 0.4.0-SNAPSHOT | Environment: np | Products table: realtime-dynamic-pricing-np-products | Demand table: realtime-dynamic-pricing-np-demand | Events stream: realtime-dynamic-pricing-np-events | region: eu-west-2
 ```
 
 ### Override configuration with environment variables
@@ -499,6 +499,7 @@ APP_ENVIRONMENT=pr ./mvnw spring-boot:run
 curl -s localhost:8080/products | jq length                 # 30
 curl -s localhost:8080/products/p-001 | jq                  # one product
 curl -s localhost:8080/products/trending | jq               # highest demand score first
+curl -s "localhost:8080/products/p-005/demand?minutes=15" | jq -c '.minutes[] | [.minute, .score]'
 curl -s -i localhost:8080/products/p-999                    # 404, application/problem+json
 curl -s localhost:8080/actuator/health                      # {"status":"UP",...}
 ```
@@ -546,7 +547,11 @@ curl -s "$API_URL/actuator/health"
 curl -s "$API_URL/products" | jq length
 curl -s "$API_URL/products/p-001" | jq
 curl -s "$API_URL/products/trending" | jq
+curl -s "$API_URL/products/p-005/demand?minutes=15" | jq -c '.minutes[] | [.minute, .views, .carts, .orders, .score]'
 ```
+
+`/demand` returns every minute of the range, oldest first, quiet minutes as zeros, so a chart
+can draw it as is. `minutes` is 1 to 120 (default 60), because the demand table keeps 2 hours.
 
 For the IntelliJ HTTP client, put the address in `api/http/http-client.private.env.json`
 (ignored by git) under an environment named `np`.
