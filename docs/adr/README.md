@@ -1,0 +1,19 @@
+# Architecture decision records
+
+Short records of the decisions that shape the system: the context, what was decided, and what
+it costs. A decision that changes later gets a new record that supersedes the old one; old
+records are not rewritten.
+
+| # | Decision | Status |
+|---|---|---|
+| [0001](0001-partition-events-by-product.md) | Partition the events stream by product id | Accepted |
+| [0002](0002-java-21-lambdas-with-snapstart.md) | Java 21 Lambdas with SnapStart | Accepted |
+| [0003](0003-count-on-the-stream-price-on-a-schedule.md) | Count demand on the stream, set prices on a schedule | Accepted |
+| [0004](0004-cloudformation-with-change-set-scripts.md) | CloudFormation deployed by scripts with a plan step | Accepted |
+| [0005](0005-api-on-ec2-managed-through-ssm.md) | API on EC2, managed through Systems Manager | Accepted |
+| [0006](0006-exactly-once-counting-with-a-transaction.md) | Exactly-once counting with a DynamoDB transaction | Accepted |
+| [0007](0007-optimistic-locking-and-price-history-in-one-transaction.md) | Optimistic locking, price history in the same transaction | Accepted |
+| [0008](0008-contracts-checked-by-tests.md) | Contracts as committed files, checked by tests | Accepted |
+| [0009](0009-environment-settings-in-the-jar.md) | Environment settings in the jar, not in EC2 user data | Accepted |
+
+Format: context, decision, consequences. One page at most.
