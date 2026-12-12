@@ -22,6 +22,7 @@
         <java.version>21</java.version>
         <aws.sdk.version>2.60.1</aws.sdk.version>
         <springdoc.version>3.2.1</springdoc.version>
+        <json-schema-validator.version>3.0.9</json-schema-validator.version>
     </properties>
 
     <!-- AWS SDK BOM: aligns versions of all AWS SDK modules, so they are declared without a version below. -->
@@ -92,6 +93,13 @@
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-webmvc-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <!-- Checks the stream record against docs/api/events/shopper-event.v1.schema.json. -->
+        <dependency>
+            <groupId>com.networknt</groupId>
+            <artifactId>json-schema-validator</artifactId>
+            <version>${json-schema-validator.version}</version>
             <scope>test</scope>
         </dependency>
     </dependencies>

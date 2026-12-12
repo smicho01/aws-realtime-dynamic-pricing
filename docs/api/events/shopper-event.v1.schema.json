@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/smicho01/aws-realtime-dynamic-pricing/docs/api/events/shopper-event.v1.schema.json",
+  "title": "Shopper event in the stream, schema version 1",
+  "description": "A view, cart or order as the API writes it to the events stream: the event the shop sent to POST /events plus what only the server knows. Consumers must ignore fields they do not know: new optional fields can appear within version 1.",
+  "type": "object",
+  "required": ["schemaVersion", "eventId", "type", "productId", "sessionId", "occurredAt", "receivedAt"],
+  "properties": {
+    "schemaVersion": {
+      "const": 1,
+      "description": "Changes only when a field is removed, renamed or changes meaning."
+    },
+    "eventId": {
+      "type": "string",
+      "format": "uuid",
+      "description": "Created by the shop, kept when the event is sent again, so a duplicate can be dropped."
+    },
+    "type": { "enum": ["view", "cart", "order"] },
+    "productId": { "type": "string", "minLength": 1, "maxLength": 64, "examples": ["p-005"] },
+    "sessionId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "description": "Anonymous browsing session. Never a customer id, email or other personal data."
+    },
+    "occurredAt": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When the shopper did it, by the shop's clock."
+    },
+    "receivedAt": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When the API received it, by the server's clock."
+    }
+  }
+}

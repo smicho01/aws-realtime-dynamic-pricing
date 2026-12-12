@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/smicho01/aws-realtime-dynamic-pricing/docs/api/events/price-changed.v1.schema.json",
+  "title": "price_changed, schema version 1",
+  "description": "Written to the events stream by the pricing job every time it changes a price. Carries every input of the decision, so the change can be explained from the event alone. Consumers must ignore fields they do not know: new optional fields can appear within version 1.",
+  "type": "object",
+  "required": [
+    "schemaVersion", "eventId", "type", "productId", "previousPrice", "newPrice", "targetPrice",
+    "demandScore", "baselineScore", "demandRatio", "outcome", "reason", "productVersion", "decidedAt"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 1,
+      "description": "Changes only when a field is removed, renamed or changes meaning."
+    },
+    "eventId": {
+      "type": "string",
+      "format": "uuid",
+      "description": "Derived from productId and productVersion: the same change always has the same id, so a duplicate can be dropped."
+    },
+    "type": { "const": "price_changed" },
+    "productId": { "type": "string", "minLength": 1, "examples": ["p-005"] },
+    "previousPrice": { "type": "number", "exclusiveMinimum": 0, "examples": [107.10] },
+    "newPrice": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "description": "The price from now on, the one to show and to charge.",
+      "examples": [117.81]
+    },
+    "targetPrice": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "description": "The price the demand asked for. Differs from newPrice when the step limit or the floor and ceiling applied."
+    },
+    "demandScore": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Weighted demand of the last 15 minutes: view 1, cart 3, order 10."
+    },
+    "baselineScore": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "The normal demand score of the product in 15 minutes."
+    },
+    "demandRatio": {
+      "type": "number",
+      "minimum": 0,
+      "description": "demandScore divided by baselineScore."
+    },
+    "outcome": { "enum": ["PRICE_RAISED", "PRICE_LOWERED"] },
+    "reason": {
+      "type": "string",
+      "description": "One sentence for people, not for parsing."
+    },
+    "productVersion": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Version of the product item after the change. Higher means newer: use it to keep only the latest price."
+    },
+    "decidedAt": { "type": "string", "format": "date-time" }
+  }
+}
