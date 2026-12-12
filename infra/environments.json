@@ -4,7 +4,8 @@
     "parameters": {
       "ProtectData": "false",
       "ShardCount": 1,
-      "StreamRetentionHours": 24
+      "StreamRetentionHours": 24,
+      "PricingMode": "demo"
     }
   },
   "pr": {
@@ -12,7 +13,8 @@
     "parameters": {
       "ProtectData": "true",
       "ShardCount": 1,
-      "StreamRetentionHours": 24
+      "StreamRetentionHours": 24,
+      "PricingMode": "standard"
     }
   }
 }

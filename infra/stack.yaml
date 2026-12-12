@@ -55,6 +55,11 @@ Parameters:
   PricingCodeSha256:
     Type: String
     Description: Base64 SHA-256 of the pricing jar. A new value publishes a new Lambda version.
+  PricingMode:
+    Type: String
+    Default: standard
+    AllowedValues: [standard, demo]
+    Description: standard prices like a real shop (10 minute cooldown, 5 % steps). demo reacts fast enough to watch (1 minute cooldown, 10 % steps). Never demo in pr.
   LogRetentionDays:
     Type: Number
     Default: 7
@@ -63,6 +68,16 @@ Parameters:
 
 Conditions:
   ShouldProtectData: !Equals [!Ref ProtectData, "true"]
+  IsDemoPricing: !Equals [!Ref PricingMode, demo]
+
+# Checked when the change set is created, before anything changes: production always prices
+# with the real rules, whatever environments.json or a deploy override says.
+Rules:
+  ProductionPricesWithRealRules:
+    RuleCondition: !Equals [!Ref Environment, pr]
+    Assertions:
+      - Assert: !Equals [!Ref PricingMode, standard]
+        AssertDescription: Environment pr must use PricingMode standard. Demo mode is for np only.
 
 Resources:
 
@@ -448,13 +463,20 @@ Resources:
           PRODUCTS_TABLE_NAME: !Ref ProductsTable
           DEMAND_TABLE_NAME: !Ref DemandTable
           EVENTS_STREAM_NAME: !Ref EventsStream
+          PRICING_MODE: !Ref PricingMode
+          PRICING_COOLDOWN_MINUTES: !If [IsDemoPricing, "1", "10"]
+          PRICING_MAX_STEP_PERCENT: !If [IsDemoPricing, "10", "5"]
 
+  # A version freezes code and configuration, environment variables included. CodeSha256 only
+  # changes with new code, so the mode is part of the description: switching the mode replaces
+  # this resource, publishes a new version and moves the alias to it. Without that, the alias
+  # would keep running the old rules after a mode switch.
   PricingVersion:
     Type: AWS::Lambda::Version
     Properties:
       FunctionName: !Ref PricingFunction
       CodeSha256: !Ref PricingCodeSha256
-      Description: !Sub Code ${PricingCodeKey}
+      Description: !Sub Code ${PricingCodeKey}, pricing mode ${PricingMode}
 
   PricingAlias:
     Type: AWS::Lambda::Alias
@@ -553,3 +575,5 @@ Outputs:
     Value: !GetAtt PricingVersion.Version
   PricingScheduleName:
     Value: !Ref PricingSchedule
+  PricingMode:
+    Value: !Ref PricingMode

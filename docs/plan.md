@@ -329,6 +329,13 @@ skipped, so there are no older queries to remove.
 
 **Verify:** trending order matches the scores in DynamoDB.
 
+**13b. Demo mode.** Stack parameter `PricingMode` (`standard` or `demo`, set per environment in
+`environments.json`, `PRICING_MODE` overrides it for one deploy). Demo sets the Lambda variables
+`PRICING_COOLDOWN_MINUTES=1` and `PRICING_MAX_STEP_PERCENT=10`; standard keeps 10 and 5. A
+CloudFormation rule refuses demo in `pr`.
+Verify: a burst raises the price by 10 % per minute up to the ceiling; `PRICING_MODE=standard`
+deploy brings back 5 % and 10 minutes.
+
 ---
 
 ## Phase E: Traffic and analytics

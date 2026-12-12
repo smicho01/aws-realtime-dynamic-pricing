@@ -46,6 +46,10 @@ product's normal level. The price follows the score, but only inside guardrails:
 | Maximum step | 5 % per change |
 | Cooldown | 10 minutes per product |
 
+These are the real rules, used in `pr`. In `np` the pricing runs in **demo mode**: 1 minute
+cooldown and 10 % steps, so a burst of demand shows on the price within minutes instead of an
+hour. Floor, ceiling and the demand score stay the same.
+
 **Every customer sees the same price.** Prices depend on demand for a product, never on who is
 looking at it. There is no per-user personalisation.
 

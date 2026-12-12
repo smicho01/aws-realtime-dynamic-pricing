@@ -326,6 +326,17 @@ aws scheduler get-schedule --name "$PRICING_FUNCTION" \
   --query "[State, ScheduleExpression, Target.Arn]" --output json
 ```
 
+### Show the pricing mode
+
+```bash
+aws lambda get-function-configuration --function-name "$PRICING_FUNCTION" --qualifier live \
+  --query "Environment.Variables.{mode: PRICING_MODE, cooldown: PRICING_COOLDOWN_MINUTES, step: PRICING_MAX_STEP_PERCENT}"
+aws logs tail "/aws/lambda/$PRICING_FUNCTION" --since 1h --filter-pattern '"Pricing rules loaded"'
+```
+
+`--qualifier live` shows what the schedule really runs. Switch the mode for one deploy with
+`PRICING_MODE=standard ./scripts/deploy.sh np` (see [deployment](deployment.md#pricing-mode)).
+
 ### Run the pricing once, now
 
 ```bash

@@ -12,6 +12,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.math.BigDecimal;
 import java.time.Clock;
 
 /**
@@ -24,8 +25,9 @@ import java.time.Clock;
  * Lambda then counts the invocation as an error, which shows in the Errors metric and can raise
  * an alarm later. The run is not retried: the next one starts a minute later anyway.
  *
- * <p>Clients are created once per execution environment, in the constructor. With SnapStart
- * this happens before the snapshot, so restored environments skip that work.
+ * <p>Clients and rules are created once per execution environment, in the constructor. With
+ * SnapStart this happens before the snapshot, so restored environments skip that work. The rules
+ * in effect are logged once at that point; in demo mode they differ from the defaults.
  */
 public class PricingHandler implements RequestStreamHandler {
 
@@ -73,12 +75,23 @@ public class PricingHandler implements RequestStreamHandler {
                 .region(region)
                 .httpClient(UrlConnectionHttpClient.create())
                 .build();
+        PricingRules rules = EnvironmentPricingRules.read(System::getenv);
+        JsonLog.info("Pricing rules loaded",
+                "mode", System.getenv().getOrDefault("PRICING_MODE", "standard"),
+                "cooldownMinutes", rules.cooldown().toMinutes(),
+                "maxStepPercent", percent(rules.maxStepRatio()),
+                "floorPercent", percent(rules.floorRatio()),
+                "ceilingPercent", percent(rules.ceilingRatio()));
         return new PricingJob(
                 new ProductCatalog(dynamoDb, requiredEnv("PRODUCTS_TABLE_NAME")),
                 new DemandReader(dynamoDb, requiredEnv("DEMAND_TABLE_NAME")),
-                new PricingEngine(PricingRules.defaults()),
+                new PricingEngine(rules),
                 new PriceChangePublisher(kinesis, requiredEnv("EVENTS_STREAM_NAME")),
                 Clock.systemUTC());
+    }
+
+    private static String percent(BigDecimal ratio) {
+        return ratio.movePointRight(2).stripTrailingZeros().toPlainString();
     }
 
     private static String requiredEnv(String name) {
