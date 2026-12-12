@@ -8,6 +8,10 @@ spring:
     problemdetails:
       enabled: true
 
+springdoc:
+  default-produces-media-type: application/json
+  writer-with-order-by-keys: true
+
 management:
   endpoints:
     web:

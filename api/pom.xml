@@ -14,13 +14,14 @@
     </parent>
     <groupId>com.severinu</groupId>
     <artifactId>dynamic-pricing-api</artifactId>
-    <version>0.5.0-SNAPSHOT</version>
+    <version>0.6.0-SNAPSHOT</version>
     <name>dynamic-pricing-api</name>
     <description>REST API serving products with demand-based prices</description>
 
     <properties>
         <java.version>21</java.version>
         <aws.sdk.version>2.60.1</aws.sdk.version>
+        <springdoc.version>3.2.1</springdoc.version>
     </properties>
 
     <!-- AWS SDK BOM: aligns versions of all AWS SDK modules, so they are declared without a version below. -->
@@ -48,6 +49,12 @@
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-webmvc</artifactId>
+        </dependency>
+        <!-- OpenAPI description generated from the controllers at /v3/api-docs, Swagger UI at /swagger-ui.html. -->
+        <dependency>
+            <groupId>org.springdoc</groupId>
+            <artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
+            <version>${springdoc.version}</version>
         </dependency>
 
         <!-- Only the synchronous AWS clients are used, so the Netty-based async HTTP client is excluded. -->

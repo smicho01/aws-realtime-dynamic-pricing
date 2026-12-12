@@ -15,8 +15,9 @@ Reference project: [kinesis-orders-pipeline](https://github.com/smicho01/kinesis
 - [Phase B: Catalogue and API](#phase-b-catalogue-and-api) (steps 5 to 7)
 - [Phase C: Events and demand](#phase-c-events-and-demand) (steps 8 to 10)
 - [Phase D: Pricing](#phase-d-pricing) (steps 11 to 13)
-- [Phase E: Traffic and analytics](#phase-e-traffic-and-analytics) (steps 14 to 16)
-- [Phase F: Quality and story](#phase-f-quality-and-story) (steps 17 to 19)
+- [Phase E: Shop integration and demo](#phase-e-shop-integration-and-demo) (steps 14 to 16)
+- [Phase F: Analytics](#phase-f-analytics) (steps 17 and 18)
+- [Phase G: Quality and story](#phase-g-quality-and-story) (steps 19 to 21)
 - [Later upgrades (optional)](#later-upgrades-optional)
 - [Costs and cleanup](#costs-and-cleanup)
 
@@ -26,7 +27,7 @@ Reference project: [kinesis-orders-pipeline](https://github.com/smicho01/kinesis
   the AWS resources it adds and how to verify it.
 - After each step: run the verification, paste the output, confirm, then update
   `README.md`, `docs/commands.md` and `docs/deployment.md`.
-- Deploy to `np` only. `pr` is created once at the end (step 19) to prove the protected flow.
+- Deploy to `np` only. `pr` is created once at the end (step 21) to prove the protected flow.
 - Run `./scripts/destroy.sh np` at the end of a working session if you will not continue
   for a few days (see [Costs and cleanup](#costs-and-cleanup)).
 
@@ -349,9 +350,32 @@ Verify: after a burst, the table, the API and the `price_changed` events show th
 
 ---
 
-## Phase E: Traffic and analytics
+## Phase E: Shop integration and demo
 
-### Step 14. Traffic generator
+### Step 14. Shop integration contract
+
+**Goal:** a real shop can plug in. The demo parts (seed data, traffic generator, demo UI) stay in
+`np`; `pr` gets the shop's own products and events.
+
+**14a. OpenAPI contract.** springdoc builds the OpenAPI document from the controllers
+(`/v3/api-docs`, Swagger UI at `/swagger-ui.html`). The document is committed as
+`docs/api/openapi.yaml` and a test fails when the code and the file differ, so a contract change
+is always a visible diff in a pull request. Contract version `1.0`, separate from the
+application version.
+Verify: the test passes, changing a description makes it fail; `/v3/api-docs.yaml` and Swagger
+UI work on `np`.
+
+**14b. Integration guide.** `docs/integration.md`: events in (ids, retries, batching), prices
+out (when to read, which price to charge), the `price_changed` event as a JSON Schema, and the
+versioning rules (`schemaVersion`, additive changes only within a major version).
+
+**14c. CORS per environment.** Allowed origins as a stack parameter per environment
+(`np`: the local UI, `pr`: the shop's domain), so a browser can call the API.
+
+**14d. Writes protected in `pr`.** An API key header on `POST /events`, the key in SSM
+Parameter Store (SecureString); a product import script instead of the seed in `pr`.
+
+### Step 15. Traffic generator
 
 **Goal:** realistic shopper traffic from the outside, like browsers.
 
@@ -364,7 +388,21 @@ Verify: after a burst, the table, the API and the `price_changed` events show th
 **Verify:** run with `--hot-product p-007` for 20 minutes and watch its price and trending
 position with a `watch` + `curl | jq` command from `docs/commands.md`.
 
-### Step 15. Firehose to S3, Glue and Athena
+### Step 16. Demo shop UI
+
+**Goal:** show the system to people in a browser.
+
+**Create:** `ui/` with React, Vite and TypeScript: product grid with live prices, view, cart and
+buy buttons that send events, price and demand charts from the step 13 endpoints, trending list.
+Runs locally against `np`; S3 and CloudFront hosting is optional.
+
+**Verify:** clicking "buy" on one product many times raises its price on screen within a minute.
+
+---
+
+## Phase F: Analytics
+
+### Step 17. Firehose to S3, Glue and Athena
 
 **Goal:** every event, including `price_changed`, lands in the data lake.
 
@@ -380,7 +418,7 @@ with nullable fields per type, partition projection on `year/month/day/hour`.
 **Verify:** after a minute of traffic, `aws s3 ls --recursive` shows files and
 `SELECT type, count(*) FROM events GROUP BY type` returns all four types.
 
-### Step 16. Saved Athena queries
+### Step 18. Saved Athena queries
 
 **Goal:** answers to business questions, saved in the workgroup.
 
@@ -395,9 +433,9 @@ top trending products per hour, revenue at dynamic price versus base price.
 
 ---
 
-## Phase F: Quality and story
+## Phase G: Quality and story
 
-### Step 17. Integration tests
+### Step 19. Integration tests
 
 **Goal:** the AWS wiring is tested without AWS.
 
@@ -408,7 +446,7 @@ top trending products per hour, revenue at dynamic price versus base price.
 
 **Verify:** `./mvnw verify` passes locally with Docker running.
 
-### Step 18. Observability basics
+### Step 20. Observability basics
 
 **Goal:** failures are noticed without looking.
 
@@ -417,7 +455,7 @@ top trending products per hour, revenue at dynamic price versus base price.
 
 **Verify:** put a message in the DLQ by hand, the alarm fires and the email arrives.
 
-### Step 19. README, ADRs, `pr` environment, tag v1.0
+### Step 21. README, ADRs, `pr` environment, tag v1.0
 
 **Goal:** a portfolio-ready repository.
 
@@ -434,7 +472,7 @@ Not part of v1. v1 stays on Glue + Hive partitions + JSON.
 
 | Upgrade | What it changes | Why later |
 |---|---|---|
-| GitHub Actions with OIDC | Build, test and deploy `np` on push; no stored AWS keys. | Needs the tests from step 17 first. |
+| GitHub Actions with OIDC | Build, test and deploy `np` on push; no stored AWS keys. | Needs the tests from step 19 first. |
 | Parquet in the data lake | Firehose record format conversion using the Glue table. | Cheaper Athena scans; JSON is easier to debug first. |
 | Apache Iceberg / S3 Tables | Data lake tables with ACID, schema evolution, compaction. | Valuable once the schema is stable and data volume grows. |
 | EventBridge event bus | `price_changed` published to a bus, other systems subscribe by rule. | Only useful when there are consumers outside the stream. |

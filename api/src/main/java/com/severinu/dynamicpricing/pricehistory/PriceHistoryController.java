@@ -1,8 +1,13 @@
 package com.severinu.dynamicpricing.pricehistory;
 
+import com.severinu.dynamicpricing.config.OpenApiConfig;
 import com.severinu.dynamicpricing.product.Product;
 import com.severinu.dynamicpricing.product.ProductNotFoundException;
 import com.severinu.dynamicpricing.product.ProductRepository;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -21,6 +26,7 @@ import java.time.Instant;
  * first: it answers 404 for an unknown id and adds base and current price to the response.
  */
 @RestController
+@Tag(name = "Charts")
 public class PriceHistoryController {
 
     static final int MAX_HOURS = 168;
@@ -37,7 +43,13 @@ public class PriceHistoryController {
     }
 
     @GetMapping("/products/{productId}/price-history")
+    @Operation(summary = "Get the price changes of one product",
+            description = "Base price, current price and the changes in the range, oldest first.")
+    @ApiResponse(responseCode = "200", description = "OK")
+    @ApiResponse(responseCode = "400", ref = OpenApiConfig.INVALID_REQUEST)
+    @ApiResponse(responseCode = "404", ref = OpenApiConfig.PRODUCT_NOT_FOUND)
     public PriceHistory getPriceHistory(@PathVariable String productId,
+                                        @Parameter(description = "How many hours back, 1 to 168.")
                                         @RequestParam(defaultValue = "24") @Min(1) @Max(MAX_HOURS) int hours) {
         Product product = productRepository.findById(productId)
                 .orElseThrow(() -> new ProductNotFoundException(productId));

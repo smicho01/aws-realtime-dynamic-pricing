@@ -1,0 +1,384 @@
+openapi: 3.1.0
+info:
+  description: "Shopper events in, demand-based prices out. A shop sends view, cart\
+    \ and order events to POST /events and reads prices from /products. Prices change\
+    \ at most once a minute, so reading them every minute or on page load is enough.\
+    \ See docs/integration.md in the repository."
+  title: Dynamic Pricing API
+  version: "1.0"
+servers:
+- description: The API that served this document
+  url: /
+tags:
+- description: "Prices out: the catalogue with current prices"
+  name: Products
+- description: "Shopper behaviour in: the demand signal"
+  name: Events
+- description: Recent demand and price changes of one product
+  name: Charts
+paths:
+  /events:
+    post:
+      description: "A JSON array of 1 to 500 events, a single event is an array with\
+        \ one element. Product ids are not checked: events for unknown products are\
+        \ ignored later. Safe to retry: send the same batch again with the same event\
+        \ ids and duplicates are skipped."
+      operationId: publishEvents
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: array
+              items:
+                $ref: "#/components/schemas/ShopperEvent"
+              maxItems: 500
+              minItems: 1
+        required: true
+      responses:
+        "202":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BatchPublishResult"
+          description: Every event is in the stream. Prices react within a minute.
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BatchPublishResult"
+          description: "Some events were still rejected after retries. Send the whole\
+            \ batch again, same event ids."
+      summary: Send shopper events
+      tags:
+      - Events
+  /products:
+    get:
+      operationId: getProducts
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ProductResponse"
+          description: OK
+      summary: List all products with their current prices
+      tags:
+      - Products
+  /products/trending:
+    get:
+      description: "Highest demand score first. Products without demand are left out,\
+        \ so a quiet shop gets an empty list."
+      operationId: getTrendingProducts
+      parameters:
+      - description: "How many products, 1 to 30."
+        in: query
+        name: limit
+        required: false
+        schema:
+          type: integer
+          format: int32
+          default: 10
+          maximum: 30
+          minimum: 1
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ProductResponse"
+          description: OK
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+      summary: List products in demand right now
+      tags:
+      - Products
+  /products/{productId}:
+    get:
+      operationId: getProduct
+      parameters:
+      - in: path
+        name: productId
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProductResponse"
+          description: OK
+        "404":
+          $ref: "#/components/responses/ProductNotFound"
+      summary: Get one product with its current price
+      tags:
+      - Products
+  /products/{productId}/demand:
+    get:
+      description: "Every minute of the range, oldest first, quiet minutes as zeros."
+      operationId: getDemand
+      parameters:
+      - in: path
+        name: productId
+        required: true
+        schema:
+          type: string
+      - description: "How many minutes back, 1 to 120."
+        in: query
+        name: minutes
+        required: false
+        schema:
+          type: integer
+          format: int32
+          default: 60
+          maximum: 120
+          minimum: 1
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DemandHistory"
+          description: OK
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "404":
+          $ref: "#/components/responses/ProductNotFound"
+      summary: Get the demand of one product per minute
+      tags:
+      - Charts
+  /products/{productId}/price-history:
+    get:
+      description: "Base price, current price and the changes in the range, oldest\
+        \ first."
+      operationId: getPriceHistory
+      parameters:
+      - in: path
+        name: productId
+        required: true
+        schema:
+          type: string
+      - description: "How many hours back, 1 to 168."
+        in: query
+        name: hours
+        required: false
+        schema:
+          type: integer
+          format: int32
+          default: 24
+          maximum: 168
+          minimum: 1
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PriceHistory"
+          description: OK
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "404":
+          $ref: "#/components/responses/ProductNotFound"
+      summary: Get the price changes of one product
+      tags:
+      - Charts
+components:
+  responses:
+    InvalidRequest:
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+      description: "The request is invalid, for example a parameter out of range.\
+        \ Nothing was done."
+    ProductNotFound:
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+      description: The product does not exist.
+  schemas:
+    BatchPublishResult:
+      type: object
+      properties:
+        failed:
+          type: integer
+          format: int32
+        requested:
+          type: integer
+          format: int32
+        retried:
+          type: integer
+          format: int32
+        succeeded:
+          type: integer
+          format: int32
+    DemandHistory:
+      type: object
+      properties:
+        minutes:
+          type: array
+          items:
+            $ref: "#/components/schemas/DemandMinute"
+        productId:
+          type: string
+    DemandMinute:
+      type: object
+      properties:
+        carts:
+          type: integer
+          format: int64
+        minute:
+          type: string
+          format: date-time
+        orders:
+          type: integer
+          format: int64
+        score:
+          type: integer
+          format: int64
+        views:
+          type: integer
+          format: int64
+    PriceChange:
+      type: object
+      properties:
+        changedAt:
+          type: string
+          format: date-time
+        demandScore:
+          type: integer
+          format: int64
+        newPrice:
+          type: number
+        outcome:
+          type: string
+        previousPrice:
+          type: number
+        reason:
+          type: string
+        targetPrice:
+          type: number
+    PriceHistory:
+      type: object
+      properties:
+        basePrice:
+          type: number
+        changes:
+          type: array
+          items:
+            $ref: "#/components/schemas/PriceChange"
+        currentPrice:
+          type: number
+        from:
+          type: string
+          format: date-time
+        productId:
+          type: string
+    Problem:
+      type: object
+      description: Error details as defined by RFC 9457.
+      properties:
+        detail:
+          type: string
+          example: Product 'p-999' does not exist.
+        instance:
+          type: string
+          example: /products/p-999
+        status:
+          type: integer
+          format: int32
+          example: 404
+        title:
+          type: string
+          example: Product not found
+        type:
+          type: string
+          example: about:blank
+    ProductResponse:
+      type: object
+      description: A product with its current price. Every shopper gets the same price.
+      properties:
+        basePrice:
+          type: number
+          description: Price set by the shop. The current price stays between 90 %
+            and 130 % of it.
+          example: 119.0
+        category:
+          type: string
+          example: electronics
+        currentPrice:
+          type: number
+          description: The price to show and to charge.
+          example: 129.59
+        demandScore:
+          type: integer
+          format: int64
+          description: Weighted demand of the last 15 minutes that the current price
+            is based on.
+          example: 200
+        name:
+          type: string
+          example: Mechanical Keyboard
+        priceUpdatedAt:
+          type: string
+          format: date-time
+          description: Last price change. Null until the price changes for the first
+            time.
+        productId:
+          type: string
+          example: p-005
+        scoreUpdatedAt:
+          type: string
+          format: date-time
+          description: When the demand score last changed. Null until it changes for
+            the first time.
+        stock:
+          type: integer
+          format: int32
+    ShopperEvent:
+      type: object
+      description: One shopper action on one product.
+      properties:
+        eventId:
+          type: string
+          format: uuid
+          description: "Created by the client, kept when the event is sent again,\
+            \ so duplicates are skipped."
+          example: 7f1c1a52-8f3e-4c55-9a7e-2f0c5b1d6e11
+        occurredAt:
+          type: string
+          format: date-time
+          description: "When the shopper did it, by the client's clock."
+          example: 2026-12-12T18:53:05Z
+        productId:
+          type: string
+          example: p-005
+          maxLength: 64
+          minLength: 0
+        sessionId:
+          type: string
+          description: "Anonymous browsing session. Never a customer id, email or\
+            \ other personal data."
+          example: s-4b9e
+          maxLength: 64
+          minLength: 0
+        type:
+          type: string
+          description: "view counts 1, cart 3, order 10 towards the demand score."
+          enum:
+          - view
+          - cart
+          - order
+      required:
+      - eventId
+      - occurredAt
+      - productId
+      - sessionId
+      - type

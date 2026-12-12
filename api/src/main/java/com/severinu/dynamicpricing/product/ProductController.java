@@ -1,5 +1,10 @@
 package com.severinu.dynamicpricing.product;
 
+import com.severinu.dynamicpricing.config.OpenApiConfig;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -17,6 +22,7 @@ import java.util.List;
  */
 @RestController
 @RequestMapping("/products")
+@Tag(name = "Products", description = "Prices out: the catalogue with current prices")
 public class ProductController {
 
     static final int MAX_TRENDING = 30;
@@ -31,6 +37,7 @@ public class ProductController {
     }
 
     @GetMapping
+    @Operation(summary = "List all products with their current prices")
     public List<ProductResponse> getProducts() {
         return productRepository.findAll().stream()
                 .map(ProductResponse::from)
@@ -46,7 +53,12 @@ public class ProductController {
      * does not clash with the single product endpoint.
      */
     @GetMapping("/trending")
+    @Operation(summary = "List products in demand right now",
+            description = "Highest demand score first. Products without demand are left out, so a quiet shop gets an empty list.")
+    @ApiResponse(responseCode = "200", description = "OK")
+    @ApiResponse(responseCode = "400", ref = OpenApiConfig.INVALID_REQUEST)
     public List<ProductResponse> getTrendingProducts(
+            @Parameter(description = "How many products, 1 to 30.")
             @RequestParam(defaultValue = "10") @Min(1) @Max(MAX_TRENDING) int limit) {
         return productRepository.findAll().stream()
                 .filter(product -> product.demandScore() > 0)
@@ -57,6 +69,9 @@ public class ProductController {
     }
 
     @GetMapping("/{productId}")
+    @Operation(summary = "Get one product with its current price")
+    @ApiResponse(responseCode = "200", description = "OK")
+    @ApiResponse(responseCode = "404", ref = OpenApiConfig.PRODUCT_NOT_FOUND)
     public ProductResponse getProduct(@PathVariable String productId) {
         return productRepository.findById(productId)
                 .map(ProductResponse::from)

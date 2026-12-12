@@ -26,6 +26,7 @@ export BOOTSTRAP_STACK=realtime-dynamic-pricing-bootstrap
 - [Pricing Lambda](#pricing-lambda)
 - [Java build](#java-build)
 - [Spring Boot API](#spring-boot-api)
+- [API contract (OpenAPI)](#api-contract-openapi)
 - [API on EC2](#api-on-ec2)
 - [Script checks](#script-checks)
 
@@ -490,7 +491,7 @@ Uses your local AWS credentials (the same as the AWS CLI) and reads
 log shows what it targets:
 
 ```
-Version: 0.5.0-SNAPSHOT | Environment: np | Tables: realtime-dynamic-pricing-np-products, realtime-dynamic-pricing-np-demand, realtime-dynamic-pricing-np-price-history | Events stream: realtime-dynamic-pricing-np-events | region: eu-west-2
+Version: 0.6.0-SNAPSHOT | Environment: np | Tables: realtime-dynamic-pricing-np-products, realtime-dynamic-pricing-np-demand, realtime-dynamic-pricing-np-price-history | Events stream: realtime-dynamic-pricing-np-events | region: eu-west-2
 ```
 
 ### Override configuration with environment variables
@@ -539,6 +540,35 @@ For a burst of many events against a deployed environment, use `./scripts/send-e
 The same requests are in `api/http/products.http` and `api/http/events.http` for the IntelliJ
 HTTP client (environment `local`).
 
+## API contract (OpenAPI)
+
+The contract a shop integrates against is `docs/api/openapi.yaml`. springdoc builds it from the
+controllers; `OpenApiContractTest` fails when the code and the committed file differ, so every
+contract change shows up as a diff of that file.
+
+### Read the contract from a running API
+
+```bash
+curl -s localhost:8080/v3/api-docs.yaml | head -20
+curl -s "$API_URL/v3/api-docs.yaml" | diff - docs/api/openapi.yaml && echo "np serves the committed contract"
+```
+
+Swagger UI, to read and try the endpoints in a browser: `http://localhost:8080/swagger-ui.html`
+locally, `$API_URL/swagger-ui.html` on EC2.
+
+### Update the contract after an API change
+
+```bash
+./scripts/update-openapi-contract.sh
+git diff docs/api/openapi.yaml
+```
+
+The script runs `./mvnw -pl api test -Dtest=OpenApiContractTest -DupdateContract=true` and
+prints whether the contract changed.
+
+Read the diff before committing: a removed or renamed field, a new required field or a narrower
+range breaks existing clients and needs a new major contract version (`OpenApiConfig`).
+
 ## API on EC2
 
 The API runs on an EC2 instance (Amazon Linux 2023, Java 21) as the systemd service
@@ -562,6 +592,7 @@ curl -s "$API_URL/products/p-001" | jq
 curl -s "$API_URL/products/trending" | jq
 curl -s "$API_URL/products/p-005/demand?minutes=15" | jq -c '.minutes[] | [.minute, .views, .carts, .orders, .score]'
 curl -s "$API_URL/products/p-005/price-history?hours=2" | jq
+curl -s "$API_URL/v3/api-docs.yaml" | head -20
 ```
 
 `/demand` returns every minute of the range, oldest first, quiet minutes as zeros, so a chart
@@ -633,6 +664,16 @@ aws ssm get-command-invocation --command-id "$COMMAND_ID" --instance-id "$INSTAN
 ```
 
 ## Script checks
+
+### Run every check before a push
+
+```bash
+./scripts/check.sh
+```
+
+Runs `./mvnw verify` (all modules, all tests, the API contract), `bash -n`, `shellcheck` and
+`cfn-lint`, and lists the failures at the end. A check whose tool is not installed is skipped
+with a warning.
 
 ### Syntax check and lint
 

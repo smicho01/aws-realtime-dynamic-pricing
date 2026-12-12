@@ -1,5 +1,12 @@
 package com.severinu.dynamicpricing.event;
 
+import com.severinu.dynamicpricing.config.OpenApiConfig;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.media.ArraySchema;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.Size;
@@ -32,6 +39,7 @@ import java.util.List;
  */
 @RestController
 @RequestMapping("/events")
+@Tag(name = "Events", description = "Shopper behaviour in: the demand signal")
 public class EventController {
 
     static final int MAX_EVENTS_PER_REQUEST = 500;
@@ -45,6 +53,20 @@ public class EventController {
     }
 
     @PostMapping
+    @Operation(summary = "Send shopper events",
+            description = """
+                    A JSON array of 1 to 500 events, a single event is an array with one element. \
+                    Product ids are not checked: events for unknown products are ignored later. \
+                    Safe to retry: send the same batch again with the same event ids and duplicates \
+                    are skipped.""",
+            requestBody = @io.swagger.v3.oas.annotations.parameters.RequestBody(required = true,
+                    content = @Content(array = @ArraySchema(minItems = 1, maxItems = MAX_EVENTS_PER_REQUEST,
+                            schema = @Schema(implementation = ShopperEvent.class)))))
+    @ApiResponse(responseCode = "202", description = "Every event is in the stream. Prices react within a minute.")
+    @ApiResponse(responseCode = "400", ref = OpenApiConfig.INVALID_REQUEST)
+    @ApiResponse(responseCode = "503",
+            description = "Some events were still rejected after retries. Send the whole batch again, same event ids.",
+            content = @Content(schema = @Schema(implementation = BatchPublishResult.class)))
     public ResponseEntity<BatchPublishResult> publishEvents(
             @RequestBody @NotEmpty @Size(max = MAX_EVENTS_PER_REQUEST) List<@Valid ShopperEvent> events) {
         Instant receivedAt = clock.instant();
