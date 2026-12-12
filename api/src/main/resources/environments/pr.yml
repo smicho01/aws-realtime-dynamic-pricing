@@ -1,0 +1,5 @@
+# Settings of the pr environment, imported by application.yml when APP_ENVIRONMENT=pr.
+app:
+  cors:
+    # The shop's own domain. Placeholder until a real shop is connected (step 21 deploys pr).
+    allowed-origins: ${CORS_ALLOWED_ORIGINS:https://shop.example.com}

@@ -491,17 +491,18 @@ Uses your local AWS credentials (the same as the AWS CLI) and reads
 log shows what it targets:
 
 ```
-Version: 0.6.0-SNAPSHOT | Environment: np | Tables: realtime-dynamic-pricing-np-products, realtime-dynamic-pricing-np-demand, realtime-dynamic-pricing-np-price-history | Events stream: realtime-dynamic-pricing-np-events | region: eu-west-2
+Version: 0.7.0-SNAPSHOT | Environment: np | Tables: realtime-dynamic-pricing-np-products, realtime-dynamic-pricing-np-demand, realtime-dynamic-pricing-np-price-history | Events stream: realtime-dynamic-pricing-np-events | region: eu-west-2 | CORS: http://localhost:5173
 ```
 
 ### Override configuration with environment variables
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `APP_ENVIRONMENT` | `np` | Environment code; also selects the table and stream names |
+| `APP_ENVIRONMENT` | `np` | Environment code; selects the table and stream names and `environments/<env>.yml` |
 | `AWS_REGION` | `eu-west-2` | Region of the table and stream |
 | `PRODUCTS_TABLE_NAME` | `realtime-dynamic-pricing-<env>-products` | Explicit table name |
 | `EVENTS_STREAM_NAME` | `realtime-dynamic-pricing-<env>-events` | Explicit stream name |
+| `CORS_ALLOWED_ORIGINS` | from `environments/<env>.yml` | Browser origins allowed to call the API, comma-separated |
 
 ```bash
 APP_ENVIRONMENT=pr ./mvnw spring-boot:run
@@ -602,6 +603,23 @@ first. `hours` is 1 to 168 (default 24), because the price-history table keeps 7
 
 For the IntelliJ HTTP client, put the address in `api/http/http-client.private.env.json`
 (ignored by git) under an environment named `np`.
+
+### Check CORS (browser access)
+
+A browser asks first with an `OPTIONS` request (preflight). An allowed origin gets
+`Access-Control-Allow-Origin` back, any other origin gets `403`.
+
+```bash
+curl -s -o /dev/null -D - -X OPTIONS "$API_URL/products" \
+  -H 'Origin: http://localhost:5173' -H 'Access-Control-Request-Method: GET' | grep -i -E '^HTTP|access-control'
+curl -s -o /dev/null -w "%{http_code}\n" -X OPTIONS "$API_URL/products" \
+  -H 'Origin: https://evil.example' -H 'Access-Control-Request-Method: GET'     # 403
+```
+
+Allowed origins per environment are in `api/src/main/resources/environments/<env>.yml`
+(`np`: the demo UI on `http://localhost:5173`, `pr`: the shop's domain). Changing them needs a
+new jar, so `./scripts/deploy.sh <env>`. curl, scripts and a shop's backend are not affected by
+CORS at all.
 
 ### Open a shell on the instance (Session Manager)
 

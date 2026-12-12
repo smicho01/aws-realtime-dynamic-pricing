@@ -1,6 +1,9 @@
 spring:
   application:
     name: dynamic-pricing-api
+  config:
+    # Settings that differ per environment; an unknown environment stops the start.
+    import: classpath:environments/${APP_ENVIRONMENT:np}.yml
   threads:
     virtual:
       enabled: true

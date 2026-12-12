@@ -369,8 +369,13 @@ UI work on `np`.
 out (when to read, which price to charge), the `price_changed` event as a JSON Schema, and the
 versioning rules (`schemaVersion`, additive changes only within a major version).
 
-**14c. CORS per environment.** Allowed origins as a stack parameter per environment
-(`np`: the local UI, `pr`: the shop's domain), so a browser can call the API.
+**14c. CORS per environment.** Allowed origins in `api/src/main/resources/environments/<env>.yml`
+(`np`: the local demo UI, `pr`: the shop's domain), imported by `APP_ENVIRONMENT`, overridable
+with `CORS_ALLOWED_ORIGINS`. Not a stack parameter: the EC2 user data runs only on the first
+boot, so a changed parameter would not reach a running instance. Only `GET /products/**` and
+`POST /events` are open to other origins.
+Verify: a preflight from `http://localhost:5173` gets `Access-Control-Allow-Origin`, another
+origin gets `403`.
 
 **14d. Writes protected in `pr`.** An API key header on `POST /events`, the key in SSM
 Parameter Store (SecureString); a product import script instead of the seed in `pr`.

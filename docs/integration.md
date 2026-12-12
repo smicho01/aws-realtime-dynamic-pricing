@@ -152,7 +152,7 @@ tell which fields it may expect.
 | Traffic | Traffic generator, demo UI, `send-events.sh` | The real shop |
 | Pricing mode | `demo`: 1 minute cooldown, 10 % steps | `standard`: 10 minutes, 5 % (a CloudFormation rule refuses `demo`) |
 | Writes (`POST /events`) | No key; the API only answers the deployer's IP | API key (step 14d) |
-| Browser access (CORS) | The local demo UI | The shop's domain (step 14c) |
+| Browser access (CORS) | The local demo UI (`http://localhost:5173`) | The shop's domain, set in `environments/pr.yml` |
 
 ## Checklist for a new shop
 

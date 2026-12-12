@@ -1,0 +1,5 @@
+# Settings of the np environment, imported by application.yml when APP_ENVIRONMENT=np.
+app:
+  cors:
+    # The demo UI from `npm run dev` (Vite). Comma-separated; CORS_ALLOWED_ORIGINS overrides.
+    allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173}

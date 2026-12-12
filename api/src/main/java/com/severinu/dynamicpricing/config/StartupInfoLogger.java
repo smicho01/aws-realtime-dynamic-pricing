@@ -8,8 +8,8 @@ import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
 
 /**
- * Logs the application version, target environment, tables and events stream once
- * the application has started.
+ * Logs the application version, target environment, tables, events stream and allowed browser
+ * origins once the application has started.
  *
  * <p>The environment is selected with the APP_ENVIRONMENT variable rather than Spring
  * profiles, so the same jar runs anywhere and the runtime decides which data it uses.
@@ -25,21 +25,25 @@ public class StartupInfoLogger {
     private final String version;
     private final DynamoDbProperties dynamoDbProperties;
     private final KinesisProperties kinesisProperties;
+    private final CorsProperties corsProperties;
 
     public StartupInfoLogger(@Value("${app.environment}") String environment,
                              @Value("${app.version}") String version,
                              DynamoDbProperties dynamoDbProperties,
-                             KinesisProperties kinesisProperties) {
+                             KinesisProperties kinesisProperties,
+                             CorsProperties corsProperties) {
         this.environment = environment;
         this.version = version;
         this.dynamoDbProperties = dynamoDbProperties;
         this.kinesisProperties = kinesisProperties;
+        this.corsProperties = corsProperties;
     }
 
     @EventListener(ApplicationReadyEvent.class)
     public void logTarget() {
-        log.info("Version: {} | Environment: {} | Tables: {}, {}, {} | Events stream: {} | region: {}",
+        log.info("Version: {} | Environment: {} | Tables: {}, {}, {} | Events stream: {} | region: {} | CORS: {}",
                 version, environment, dynamoDbProperties.productsTable(), dynamoDbProperties.demandTable(),
-                dynamoDbProperties.priceHistoryTable(), kinesisProperties.streamName(), dynamoDbProperties.region());
+                dynamoDbProperties.priceHistoryTable(), kinesisProperties.streamName(), dynamoDbProperties.region(),
+                String.join(", ", corsProperties.allowedOrigins()));
     }
 }
