@@ -158,19 +158,32 @@ class PricingEngineTest {
     @Nested
     class Cooldown {
 
-        @ParameterizedTest(name = "last change {0} s ago: {1}")
+        @ParameterizedTest(name = "last change {0}, now {1}: {2}")
         @CsvSource({
-                "1,   COOLDOWN",
-                "599, COOLDOWN",
-                "600, PRICE_RAISED",
-                "601, PRICE_RAISED"
+                "2026-12-10T19:59:00Z,     2026-12-10T20:00:00Z,     COOLDOWN",
+                "2026-12-10T19:51:00Z,     2026-12-10T20:00:59Z,     COOLDOWN",
+                "2026-12-10T19:50:59Z,     2026-12-10T19:59:59.999Z, COOLDOWN",
+                "2026-12-10T19:50:59Z,     2026-12-10T20:00:00Z,     PRICE_RAISED",
+                "2026-12-10T19:50:26.538Z, 2026-12-10T20:00:26.520Z, PRICE_RAISED",
+                "2026-12-10T19:40:00Z,     2026-12-10T20:00:00Z,     PRICE_RAISED"
         })
-        void allowsOneChangePerCooldown(long secondsSinceLastChange, DecisionOutcome expected) {
-            Instant lastChange = NOW.minusSeconds(secondsSinceLastChange);
-
-            PricingDecision decision = engine.decide(product("100.00", "100.00", 40, lastChange), views(100), NOW);
+        void allowsOneChangePerCooldownCountedInClockMinutes(Instant lastChange, Instant now, DecisionOutcome expected) {
+            PricingDecision decision = engine.decide(product("100.00", "100.00", 40, lastChange), views(100), now);
 
             assertThat(decision.outcome()).isEqualTo(expected);
+        }
+
+        @Test
+        void allowsAChangeEveryRunWithOneMinuteCooldownDespiteSchedulerJitter() {
+            PricingRules demo = new PricingRules(new BigDecimal("0.90"), new BigDecimal("1.30"), new BigDecimal("0.10"),
+                    Duration.ofMinutes(1), new BigDecimal("0.10"), 5, new BigDecimal("0.05"));
+            Instant lastChange = Instant.parse("2026-12-12T11:38:26.538Z");
+            Instant nextRun = Instant.parse("2026-12-12T11:39:26.531Z");
+
+            PricingDecision decision = new PricingEngine(demo)
+                    .decide(product("100.00", "100.00", 40, lastChange), views(100), nextRun);
+
+            assertThat(decision.outcome()).isEqualTo(DecisionOutcome.PRICE_RAISED);
         }
 
         @Test
