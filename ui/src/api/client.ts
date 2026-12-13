@@ -1,4 +1,4 @@
-import type { BatchPublishResult, Product, ShopperEvent } from './types';
+import type { BatchPublishResult, DemandHistory, PriceHistory, Product, ShopperEvent } from './types';
 
 export const apiUrl = (import.meta.env.VITE_API_URL ?? 'http://localhost:8080').replace(/\/+$/, '');
 
@@ -36,6 +36,14 @@ async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
 
 export function fetchProducts(signal?: AbortSignal): Promise<Product[]> {
   return getJson<Product[]>('/products', signal);
+}
+
+export function fetchDemand(productId: string, minutes: number, signal?: AbortSignal): Promise<DemandHistory> {
+  return getJson<DemandHistory>(`/products/${encodeURIComponent(productId)}/demand?minutes=${minutes}`, signal);
+}
+
+export function fetchPriceHistory(productId: string, hours: number, signal?: AbortSignal): Promise<PriceHistory> {
+  return getJson<PriceHistory>(`/products/${encodeURIComponent(productId)}/price-history?hours=${hours}`, signal);
 }
 
 const maxSendAttempts = 3;

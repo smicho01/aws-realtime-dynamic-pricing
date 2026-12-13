@@ -26,3 +26,34 @@ export interface BatchPublishResult {
   failed: number;
   retried: number;
 }
+
+export interface DemandMinute {
+  minute: string;
+  views: number;
+  carts: number;
+  orders: number;
+  score: number;
+}
+
+export interface DemandHistory {
+  productId: string;
+  minutes: DemandMinute[];
+}
+
+export interface PriceChange {
+  changedAt: string;
+  previousPrice: number;
+  newPrice: number;
+  targetPrice: number;
+  demandScore: number;
+  outcome: 'PRICE_RAISED' | 'PRICE_LOWERED';
+  reason: string;
+}
+
+export interface PriceHistory {
+  productId: string;
+  basePrice: number;
+  currentPrice: number;
+  from: string;
+  changes: PriceChange[];
+}

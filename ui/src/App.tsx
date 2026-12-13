@@ -1,14 +1,21 @@
+import { lazy, Suspense, useCallback, useState } from 'react';
 import { fetchProducts, apiUrl } from './api/client';
 import { Header } from './components/Header';
 import { ProductGrid } from './components/ProductGrid';
 import { usePolling } from './hooks/usePolling';
 import { usePriceMoves } from './hooks/usePriceMoves';
 
+// The charts library is large, so it loads only when someone opens a product.
+const ProductDetail = lazy(() => import('./components/ProductDetail').then((module) => ({ default: module.ProductDetail })));
+
 const pricePollIntervalMs = 5_000;
 
 export function App() {
   const { data: products, error, lastSuccessAt } = usePolling(fetchProducts, pricePollIntervalMs);
   const moves = usePriceMoves(products);
+  const [selectedProductId, setSelectedProductId] = useState<string | undefined>();
+  const closeDetail = useCallback(() => setSelectedProductId(undefined), []);
+  const selectedProduct = products?.find((product) => product.productId === selectedProductId);
 
   return (
     <div className="app">
@@ -26,8 +33,14 @@ export function App() {
         )}
 
         {products === undefined && !error && <p className="muted">Loading products…</p>}
-        {products && <ProductGrid products={products} moves={moves} />}
+        {products && <ProductGrid products={products} moves={moves} onOpen={setSelectedProductId} />}
       </main>
+
+      {selectedProduct && (
+        <Suspense fallback={null}>
+          <ProductDetail product={selectedProduct} onClose={closeDetail} />
+        </Suspense>
+      )}
     </div>
   );
 }

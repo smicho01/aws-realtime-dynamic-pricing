@@ -6,15 +6,23 @@ export interface PollingState<T> {
   lastSuccessAt: Date | undefined;
 }
 
+const emptyState = { data: undefined, error: undefined, lastSuccessAt: undefined };
+
 // Waits for each request to finish before scheduling the next one, and pauses while the tab is hidden.
-export function usePolling<T>(load: (signal: AbortSignal) => Promise<T>, intervalMs: number): PollingState<T> {
-  const [state, setState] = useState<PollingState<T>>({ data: undefined, error: undefined, lastSuccessAt: undefined });
+// A new requestKey (for example another product or range) drops the old data and loads at once.
+export function usePolling<T>(
+  load: (signal: AbortSignal) => Promise<T>,
+  intervalMs: number,
+  requestKey = '',
+): PollingState<T> {
+  const [state, setState] = useState<PollingState<T>>(emptyState);
   const loadRef = useRef(load);
   loadRef.current = load;
 
   useEffect(() => {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
+    setState(emptyState);
 
     const tick = async () => {
       if (document.visibilityState === 'visible') {
@@ -45,7 +53,7 @@ export function usePolling<T>(load: (signal: AbortSignal) => Promise<T>, interva
       clearTimeout(timer);
       document.removeEventListener('visibilitychange', refreshWhenVisible);
     };
-  }, [intervalMs]);
+  }, [intervalMs, requestKey]);
 
   return state;
 }

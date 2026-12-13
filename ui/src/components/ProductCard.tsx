@@ -2,13 +2,15 @@ import type { Product } from '../api/types';
 import type { PriceMove } from '../hooks/usePriceMoves';
 import { formatPercent, formatPrice, formatTime, percentChange } from '../format';
 import { ShopperActions } from './ShopperActions';
+import './ProductCard.css';
 
 interface ProductCardProps {
   product: Product;
   move: PriceMove | undefined;
+  onOpen: (productId: string) => void;
 }
 
-export function ProductCard({ product, move }: ProductCardProps) {
+export function ProductCard({ product, move, onOpen }: ProductCardProps) {
   const vsBase = percentChange(product.basePrice, product.currentPrice);
   const vsBaseClass = vsBase > 0.05 ? 'up' : vsBase < -0.05 ? 'down' : 'flat';
 
@@ -18,7 +20,11 @@ export function ProductCard({ product, move }: ProductCardProps) {
         <span className="card__category">{product.category}</span>
         <span className="card__id">{product.productId}</span>
       </div>
-      <h2 className="card__name">{product.name}</h2>
+      <h2 className="card__name">
+        <button type="button" className="card__open" onClick={() => onOpen(product.productId)}>
+          {product.name}
+        </button>
+      </h2>
 
       <div className="card__price-row">
         <span
