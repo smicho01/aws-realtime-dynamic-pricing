@@ -480,6 +480,10 @@ its bundle contains no secret.
 **Create:** Testcontainers + LocalStack (DynamoDB, Kinesis, SQS):
 - API: `POST /events` ends up in the stream; `GET /products` reads seeded data.
 - Demand counter: duplicate events are counted once; a poison record goes to the DLQ path.
+  Done as 20b: the handler runs against real DynamoDB transactions. Redelivered batches and
+  repeated events count once, invalid records are skipped, and a record DynamoDB rejects is
+  reported as the batch item failure, which is what sends the batch to the DLQ after the retries.
+  The event source mapping itself is AWS configuration, checked on np.
 - Pricing: a full run against seeded tables produces the expected price and version.
 
 **Security regression tests (20a):** the API integration tests also attack the token check with

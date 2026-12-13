@@ -25,6 +25,10 @@ that anyone can clone and test must not depend on a secret.
 - Tokens are real: an RSA key pair per test run, its public half served as JWKS by a small JDK
   HTTP server, so the API fetches keys and verifies signatures exactly as with Cognito. The
   attack cases are listed in `docs/security.md`.
+- The Lambdas are tested one level lower: the handler is called with a Kinesis batch and works
+  against DynamoDB in LocalStack. Running the jar as a Lambda with an event source mapping in
+  LocalStack would also need the Lambda runtime images and access to the Docker socket, for a
+  part that is AWS configuration (retries, bisect, dead-letter queue) and is checked on np.
 - `scripts/check.sh` runs the integration tests when Docker is running and reports them as
   skipped otherwise.
 
