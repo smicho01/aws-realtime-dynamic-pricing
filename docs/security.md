@@ -1,0 +1,204 @@
+# Security
+
+How the project protects its API and data, and what is still open. The design is described
+openly on purpose: a system should stay safe when everything about it is known except its keys
+(Kerckhoffs's principle). This document therefore holds no secrets, no account, pool or client
+ids, no domains, URLs, IP addresses or ARNs. Those live only in AWS and are read at runtime.
+
+The decision behind the authentication is
+[ADR 0012](adr/0012-api-authentication-with-cognito-client-credentials.md).
+
+## Authentication with Amazon Cognito
+
+The API has no human users. Its callers are machines: the traffic generator, the demo UI and
+later a shop backend and an admin import. They authenticate with the OAuth2 **client
+credentials** grant against an Amazon Cognito user pool and send the resulting JWT access token
+as `Authorization: Bearer <token>`.
+
+### What Cognito holds
+
+| Part | Purpose |
+| --- | --- |
+| User pool | One per environment, created by the environment stack. Lite tier, no users, no sign-up. It issues and signs the tokens. |
+| Domain | Hosts the token endpoint (`/oauth2/token`) of the pool. |
+| Resource server `dynamic-pricing-api` | Defines the scopes `products.read`, `events.write` and `products.write`. In a token they appear as `dynamic-pricing-api/<scope>`. |
+| App clients | One per caller (`traffic-generator`, `demo-ui`; later `shop`, `admin`). Each has its own id and secret and only the scopes it needs. |
+
+One client per caller means a leaked secret is rotated without touching the other callers, a
+caller gets only the permissions it needs, and every token names its caller in the
+`client_id` claim.
+
+| Scope | Allows |
+| --- | --- |
+| `products.read` | `GET /products/**`: catalogue, prices, trending, demand, price history |
+| `events.write` | `POST /events`: send shopper events, which move prices |
+| `products.write` | Change the catalogue (reserved for the product import, not used yet) |
+
+### How a call is authenticated
+
+```mermaid
+sequenceDiagram
+    participant C as Caller (script, generator, UI proxy)
+    participant AWS as AWS API (describe app client)
+    participant Cog as Cognito token endpoint
+    participant API as API (Spring resource server)
+    participant JWKS as Cognito JWKS (public keys)
+
+    C->>AWS: read client secret (IAM credentials of the operator)
+    C->>Cog: POST /oauth2/token, grant_type=client_credentials, Basic client_id:secret
+    Cog-->>C: access token (JWT, valid 60 minutes)
+    Note over C: cache the token until 5 minutes before it expires
+    C->>API: GET /products, Authorization: Bearer token
+    API->>JWKS: fetch public keys (first time only, then cached)
+    API->>API: check signature, issuer, expiry, token_use, scope
+    API-->>C: 200, or 401 / 403
+```
+
+1. The caller reads its client secret from Cognito when it starts (see
+   [Secrets](#secrets)).
+2. It asks the token endpoint for a token, with the client id and secret as HTTP Basic
+   credentials. Cognito answers with a signed access token, valid for 60 minutes, whose
+   `scope` claim lists the scopes of that client.
+3. It caches the token and reuses it for every request until five minutes before it expires,
+   then fetches a new one. Concurrent requests share one pending fetch. Cognito charges per
+   token issued, so this keeps the cost at one token per caller per hour.
+4. It sends the token with each API call.
+
+### How the API checks a token
+
+The API is a Spring Security OAuth2 resource server. For each request with a bearer token it
+checks:
+
+- **Signature**, against the public keys of the pool (its JWKS endpoint). The keys are fetched
+  once and cached, so a request does not cost a call to Cognito.
+- **Issuer**: the token must come from the pool of this environment. The issuer is not built
+  into the jar, because the pool id changes whenever a non-production environment is
+  recreated. The stack writes it to SSM Parameter Store and the API reads it on the first
+  request that carries a token. The issuer and its public keys are public by design; the API
+  role may read only that one parameter.
+- **Expiry**: an expired token is rejected.
+- **`token_use = access`**: Cognito signs ID tokens with the same keys. Only access tokens may
+  open the API.
+- **Scope** of the endpoint, see the table above.
+
+Access rules:
+
+| Request | Needs |
+| --- | --- |
+| `GET /products`, `GET /products/**` | `products.read` |
+| `POST /events` | `events.write` |
+| `GET /actuator/health`, `/actuator/info` | nothing (public) |
+| OpenAPI document and Swagger UI | nothing, and switched off in `pr` |
+| anything else | denied, so a new endpoint stays closed until it is listed |
+
+The API is stateless: no session and no cookie, so there is no CSRF surface.
+
+### 401 and 403
+
+- **401 Unauthorized**: no token, a malformed or forged token, a wrong signature, a wrong
+  issuer, an expired token or an ID token.
+- **403 Forbidden**: a valid access token without the scope the endpoint needs.
+
+Both carry the standard `WWW-Authenticate` header (RFC 6750) and a fixed RFC 9457 problem body
+that never says more about a rejected token than the header does. No stack traces are
+returned.
+
+## Secrets
+
+Client secrets never leave AWS through the stack and never land in the repository:
+
+- The stack outputs only ids and URLs, never a secret.
+- Scripts read a secret on demand with `aws cognito-idp describe-user-pool-client`, using the
+  operator's own IAM credentials, and keep it in the memory of that one shell.
+- They hand it to the one process that needs it through stdin or that process's environment,
+  never as a command-line argument, so it does not show up in the process list. `curl` gets
+  credentials and tokens through `--config -` on stdin.
+- Scripts never print a secret or a token. `check-auth.sh` prints only claims and status codes.
+- The one exception is `scripts/http-client-env.sh`, which writes the secret of the
+  traffic-generator client to `api/http/http-client.private.env.json` for the IntelliJ HTTP
+  Client. That file is git-ignored (the script refuses to write it otherwise) and readable by
+  its owner only (`chmod 600`).
+- `.env*` and key files are git-ignored. The full git history has been checked for secrets.
+
+## The demo UI: no secret or token in the browser
+
+A browser cannot keep a secret: anything in the JavaScript bundle, in local storage or in a
+response can be read by whoever opens the page. So the browser never talks to Cognito or to
+the API directly.
+
+```mermaid
+flowchart LR
+    B[Browser] -- "/api/... same origin, no token" --> P[Vite dev server proxy, Node, localhost only]
+    P -- "client credentials" --> Cog[Cognito token endpoint]
+    P -- "Bearer token" --> API[API]
+```
+
+- `scripts/run-ui.sh` reads the API URL, token URL, client id and secret of the `demo-ui`
+  client and starts the Vite dev server with them as environment variables of that one
+  process. Nothing is written to disk.
+- The variables have no `VITE_` prefix, so Vite never puts them into the bundle.
+- The page calls `/api/...` on the dev server itself (same origin). A middleware in Node
+  (`ui/dev-server/apiProxy.ts`) adds the cached access token and forwards the call to the API.
+- The proxy forwards only the calls the page makes (`GET /products...`, `POST /events`), so it
+  is not an open door to anything else the token could reach. Everything else gets 404.
+- It refuses requests whose `Origin` is not the dev server itself, so another web page open in
+  the same browser cannot send events through it. Request bodies are capped at 1 MB.
+- It listens on localhost only.
+- On a 401 it drops the cached token, fetches a new one and retries once.
+
+A real shop works the same way: shoppers' browsers talk to the shop's backend, and only that
+backend holds a client secret and calls the API. See [integration.md](integration.md).
+
+## Checking it: `check-auth.sh`
+
+`./scripts/check-auth.sh <environment>` tests the whole chain against a deployed environment
+without printing any secret or token:
+
+1. For each app client it fetches a token and checks its claims: `client_id`, issuer,
+   `token_use = access`, the expected scopes and a lifetime of 60 minutes.
+2. It calls the API and expects:
+   - `GET /actuator/health` without a token: 200
+   - `GET /products` without a token: 401
+   - `GET /products` with a forged unsigned token (`alg: none`): 401
+   - `GET /products` with a real token: 200
+   - `POST /events` without a token: 401
+   - `POST /events` with a real token and an empty batch: 400. The token is accepted, then
+     validation rejects the empty batch, so no event is ever published.
+
+It costs one token per app client. The unit tests of the API cover the same rules (scopes,
+issuer, `token_use`, 401/403 bodies) without AWS.
+
+## Other controls
+
+- **Network**: the API instance accepts only its port, and only from one allowed address
+  range set at deploy time. No SSH port: shell access goes through SSM Session Manager.
+- **Instance metadata**: IMDSv2 is required, which blocks the classic SSRF path to instance
+  credentials.
+- **IAM**: every component has its own role with least privilege. No long-lived access keys
+  exist anywhere in the system.
+- **Encryption at rest**: Kinesis with KMS, SQS with managed SSE, S3 with bucket encryption,
+  DynamoDB with AWS-managed encryption.
+- **S3**: public access is blocked on every bucket.
+- **CORS**: configured with an explicit list of origins. No current caller needs it, since
+  the UI goes through the proxy.
+- **Exposed endpoints**: actuator exposes only health and info. The OpenAPI document and
+  Swagger UI are off in `pr`.
+- **Errors**: RFC 9457 problem details, no stack traces.
+- **Dependencies**: `npm audit` of the UI is clean.
+- **Cost guard**: an AWS Budget alert on the account limits the damage of abuse or mistakes.
+
+## Known gaps
+
+Open items, fixed step by step before a production release:
+
+- **TLS**: the API still speaks plain HTTP, so a bearer token could be read on the way to
+  the instance. Tokens expire within an hour, but HTTPS in front of the API is required
+  before `pr`.
+- **Rate limiting**: not yet in place.
+- **Revocation**: deleting or rotating an app client stops new tokens, but tokens already
+  issued stay valid until they expire (at most an hour).
+
+## Reporting a problem
+
+If you find a security issue, please open a GitHub issue without exploit details, or contact
+the repository owner through GitHub, and allow time for a fix before disclosure.
