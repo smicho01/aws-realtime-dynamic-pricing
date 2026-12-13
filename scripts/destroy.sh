@@ -3,7 +3,9 @@
 # everything that will be deleted in a red alert and continues only after approval.
 #
 # <environment>: empties the data bucket (once it exists) and deletes the environment stack
-#   with everything in it: tables, stream, functions, bucket, roles, log groups.
+#   with everything in it: tables, stream, functions, Firehose, bucket, Glue table, Athena
+#   workgroup, roles, log groups. Empties the bucket again and retries once when Firehose
+#   delivered a last file in the meantime.
 # --bootstrap: deletes the shared bootstrap stack with the artifacts bucket and the budget alert.
 #   Refused while any environment stack still exists.
 #
@@ -103,14 +105,33 @@ if ! confirm "Do you really want to destroy these resources?" "$EXPECTED"; then
   exit 1
 fi
 
-if [[ -n "$BUCKET" && "$BUCKET" != "None" ]]; then
-  info "Emptying s3://${BUCKET}"
-  aws s3 rm "s3://${BUCKET}" --recursive --region "$REGION" > /dev/null
-fi
+empty_bucket() {
+  if [[ -n "$BUCKET" && "$BUCKET" != "None" ]]; then
+    info "Emptying s3://${BUCKET}"
+    aws s3 rm "s3://${BUCKET}" --recursive --region "$REGION" > /dev/null
+  fi
+}
 
-info "Deleting stack ${STACK}"
-aws cloudformation delete-stack --stack-name "$STACK" --region "$REGION"
-if ! aws cloudformation wait stack-delete-complete --stack-name "$STACK" --region "$REGION"; then
+delete_stack() {
+  info "Deleting stack ${STACK}"
+  aws cloudformation delete-stack --stack-name "$STACK" --region "$REGION"
+  aws cloudformation wait stack-delete-complete --stack-name "$STACK" --region "$REGION"
+}
+
+# Firehose can still deliver its last buffered file after the bucket was emptied (the pricing
+# function publishes price changes every minute even without traffic). The bucket then fails
+# to delete while everything else, Firehose included, is already gone. Nothing writes any more
+# at that point, so emptying the bucket once more and deleting again always finishes the job.
+empty_bucket
+if ! delete_stack; then
+  if [[ -n "$BUCKET" && "$BUCKET" != "None" ]]; then
+    warn "Delete failed, most likely files written to the bucket after it was emptied. Retrying once."
+    empty_bucket
+    if delete_stack; then
+      success "Stack ${STACK} deleted."
+      exit 0
+    fi
+  fi
   print_failed_events "$STACK"
   exit 1
 fi

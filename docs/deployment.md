@@ -15,6 +15,7 @@ and change nothing until you approve it.
 - [API on EC2](#api-on-ec2)
 - [Demand counter Lambda](#demand-counter-lambda)
 - [Pricing Lambda](#pricing-lambda)
+- [Data lake](#data-lake)
 - [Destroy](#destroy)
 - [Working session routine](#working-session-routine)
 - [Costs](#costs)
@@ -74,7 +75,7 @@ Every resource name contains the environment code, for example
 | Stack | Template | Contents |
 |---|---|---|
 | `realtime-dynamic-pricing-bootstrap` | `infra/bootstrap.yaml` | Artifacts bucket (Lambda code, API jar), monthly cost budget with email alerts. Shared by all environments. |
-| `realtime-dynamic-pricing-<env>` | `infra/stack.yaml` | Everything the environment runs: SSM parameter marking the environment, DynamoDB `products`, `demand`, `processed-events` and `price-history` tables, Kinesis `events` stream, API on EC2 with its security group and role, `demand-counter` Lambda with its event source mapping and dead-letter queue, `pricing` Lambda with its schedule. It grows step by step. |
+| `realtime-dynamic-pricing-<env>` | `infra/stack.yaml` | Everything the environment runs: SSM parameter marking the environment, DynamoDB `products`, `demand`, `processed-events` and `price-history` tables, Kinesis `events` stream, API on EC2 with its security group and role, `demand-counter` Lambda with its event source mapping and dead-letter queue, `pricing` Lambda with its schedule, data lake (S3 bucket, Firehose, Glue database and `events` table, Athena workgroup). It grows step by step. |
 
 ## Deploy
 
@@ -138,6 +139,9 @@ Every environment runs the API on its own EC2 instance:
   replacing it is safe.
 - **Network**: default VPC with a public IP. The security group allows only TCP 8080 from
   the detected address. No port 22.
+- **Instance metadata**: IMDSv2 only (`HttpTokens: required`, hop limit 1). The role
+  credentials can be read only with a session token from a PUT request, so a bug that makes
+  the API fetch a URL cannot leak them. Changing it does not restart the instance.
 - **Access**: AWS Systems Manager. `aws ssm start-session` opens a shell through the AWS API,
   controlled by IAM and logged in CloudTrail. No SSH keys exist.
 - **Role**: read-only access to this environment's products table, `Query` on its demand and
@@ -253,6 +257,41 @@ change per 10 minutes, always between 90 % and 130 % of the base price.
   and one `Pricing run finished` line per run. Queries are in the
   [commands reference](commands.md#pricing-lambda).
 
+## Data lake
+
+Every record of the events stream, shopper events and `price_changed` alike, ends up in S3 and
+can be queried with SQL in Athena. Live screens read DynamoDB; the data lake answers questions
+over longer periods. Design: [ADR 0010](adr/0010-one-events-table-with-hourly-partitions.md).
+
+- **Firehose** `realtime-dynamic-pricing-<env>-events` is a second consumer of the stream with its
+  own read position. It writes a gzip file of newline-delimited JSON every 60 seconds (or 5 MB)
+  to `s3://realtime-dynamic-pricing-<env>-data-<account>/events/dt=2026-12-13-10/`, one folder
+  per hour of arrival in UTC. No transformation and no dynamic partitioning, both charged extra.
+  Delivery errors go to the log group `/aws/kinesisfirehose/realtime-dynamic-pricing-<env>-events`.
+- **One record, one line**: Firehose writes records exactly as received, so both the API and the
+  pricing function end each record with a newline. Without it Athena would see one long line.
+- **Glue table** `dynamic_pricing_<env>.events`: one table for all four types, the columns of the
+  other type are null. Column names are lowercase (`productid`), timestamps are ISO-8601 strings
+  (`from_iso8601_timestamp(receivedat)` turns them into timestamps).
+- **Partition projection** on `dt`: Athena computes the hours from the table settings, so a new
+  hour is queryable at once without crawlers. The range is the last `EventsRetentionDays` days.
+  Filter on `dt` (`WHERE dt >= '2026-12-13-09'`) to scan only the hours you need.
+- **Athena workgroup** `realtime-dynamic-pricing-<env>`: results go to `athena-results/` in the
+  same bucket, encrypted, and are deleted after 7 days. A query that would scan more than 1 GB is
+  cancelled.
+- **Retention**: event files are deleted after `EventsRetentionDays` (np 30, pr 365).
+- **Security**: the bucket blocks public access, refuses plain HTTP and is encrypted (SSE-S3).
+  The events stream is encrypted at rest with the AWS managed key `aws/kinesis`; producers and
+  consumers need no extra permission for it.
+- **Delay**: an event shows up in Athena one to two minutes after it was sent (stream, then the
+  Firehose buffer).
+
+```bash
+./scripts/athena-query.sh np "SELECT type, count(*) AS events FROM events GROUP BY type"
+```
+
+More queries: [commands reference](commands.md#data-lake).
+
 ## Destroy
 
 ```bash
@@ -261,7 +300,10 @@ change per 10 minutes, always between 90 % and 130 % of the base price.
 ```
 
 The script lists every resource that will be deleted in red and asks for approval.
-There is no undo.
+There is no undo. It empties the data bucket before deleting the stack. Firehose may still
+deliver its last buffered file after that (the pricing function publishes changes every
+minute even without traffic); the bucket then fails to delete, and the script empties it once
+more and deletes the stack again.
 
 ## Working session routine
 
@@ -288,5 +330,11 @@ The bootstrap stack stays between sessions. It costs close to nothing.
   invocations a month free), DynamoDB reads and writes (each counted event is a transaction of
   two writes, and transactions cost double; each pricing run reads the catalogue and 30 demand
   queries), SQS messages. Lambda polls the stream at no extra charge.
+- Data lake, cents at demo traffic: Firehose per GB ingested (each record counts as at least
+  5 KB), S3 storage and requests (about 1,440 small files a day while the stack runs),
+  Athena 5 USD per TB scanned with a 10 MB minimum per query (a fraction of a cent per query
+  here). Glue Data Catalog: the first million objects are free. KMS for the stream: the AWS
+  managed key has no monthly fee and Kinesis caches data keys, so the calls stay within the
+  KMS free tier.
 - The budget covers the whole account, not only this project, and only sends alerts.
   It never stops or deletes resources.

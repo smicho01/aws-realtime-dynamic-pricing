@@ -419,13 +419,20 @@ Runs locally against `np`; S3 and CloudFront hosting is optional.
 (no dashes in the name), Glue table with partition projection, Athena workgroup, the lesson
 about appending `\n` so files are newline-delimited JSON.
 
-**Change:** prefix `events/year=.../month=.../day=.../hour=.../`. One Glue table for all events
-with nullable fields per type, partition projection on `year/month/day/hour`.
+**Change:** one hourly partition `events/dt=yyyy-MM-dd-HH/` instead of `year/month/day`, with
+date-type partition projection whose range follows the retention (`EventsRetentionDays`), so a
+query without a `dt` filter checks hundreds of folders, not tens of thousands. One Glue table
+for all events with nullable fields per type. Gzip files, a 1 GB scan limit per query in the
+workgroup, encrypted query results, HTTPS-only bucket. The pricing function now also ends each
+`price_changed` record with `\n`. Bundled security fixes: IMDSv2 only on the API instance and
+encryption at rest of the events stream (AWS managed key). See
+[ADR 0010](adr/0010-one-events-table-with-hourly-partitions.md).
 
 **AWS resources:** S3 bucket, Firehose, IAM role, Glue database and table, Athena workgroup.
 
 **Verify:** after a minute of traffic, `aws s3 ls --recursive` shows files and
-`SELECT type, count(*) FROM events GROUP BY type` returns all four types.
+`./scripts/athena-query.sh np "SELECT type, count(*) FROM events GROUP BY type"` returns all
+four types.
 
 ### Step 18. Saved Athena queries
 

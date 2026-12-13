@@ -91,7 +91,7 @@ class PricingJobTest {
         assertThat(event.path("demandScore").asLong()).isEqualTo(100);
         assertThat(event.path("productVersion").asLong()).isEqualTo(4);
         assertThat(event.path("decidedAt").asString()).isEqualTo("2026-12-10T14:00:30.123Z");
-        assertThat(put.getValue().data().asUtf8String()).contains("\"previousPrice\":100.00,");
+        assertThat(put.getValue().data().asUtf8String()).contains("\"previousPrice\":100.00,").endsWith("}\n");
         assertThat(event.path("reason").asString()).contains("price raised from 100.00 to 105.00");
     }
 

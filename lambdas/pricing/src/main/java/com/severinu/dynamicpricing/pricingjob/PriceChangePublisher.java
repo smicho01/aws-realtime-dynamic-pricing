@@ -10,6 +10,10 @@ import tools.jackson.databind.json.JsonMapper;
  * Publishes price changes to the events stream, with the product id as partition key, so the
  * changes of one product stay in order next to its shopper events.
  *
+ * <p>Each record is a JSON object followed by a newline, like the shopper events of the API.
+ * Firehose writes records to the data lake exactly as received, and Athena needs one JSON
+ * object per line.
+ *
  * <p>The price update in DynamoDB and this put are two separate writes. The SDK already retries
  * a failed put (throttling, network errors) with backoff; when it still fails, the price has
  * changed but the audit trail misses the event. That is reported, not hidden: the caller logs
@@ -34,7 +38,7 @@ public class PriceChangePublisher {
             kinesis.putRecord(PutRecordRequest.builder()
                     .streamName(streamName)
                     .partitionKey(event.productId())
-                    .data(SdkBytes.fromByteArray(JSON.writeValueAsBytes(event)))
+                    .data(SdkBytes.fromUtf8String(JSON.writeValueAsString(event) + "\n"))
                     .build());
             return true;
         } catch (SdkException e) {

@@ -5,7 +5,8 @@
       "ProtectData": "false",
       "ShardCount": 1,
       "StreamRetentionHours": 24,
-      "PricingMode": "demo"
+      "PricingMode": "demo",
+      "EventsRetentionDays": 30
     }
   },
   "pr": {
@@ -14,7 +15,8 @@
       "ProtectData": "true",
       "ShardCount": 1,
       "StreamRetentionHours": 24,
-      "PricingMode": "standard"
+      "PricingMode": "standard",
+      "EventsRetentionDays": 365
     }
   }
 }

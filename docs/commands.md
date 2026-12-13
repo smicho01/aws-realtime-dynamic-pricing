@@ -24,6 +24,7 @@ export BOOTSTRAP_STACK=realtime-dynamic-pricing-bootstrap
 - [Kinesis Data Stream](#kinesis-data-stream)
 - [Demand counter Lambda](#demand-counter-lambda)
 - [Pricing Lambda](#pricing-lambda)
+- [Data lake](#data-lake)
 - [Traffic generator](#traffic-generator)
 - [Java build](#java-build)
 - [Spring Boot API](#spring-boot-api)
@@ -437,6 +438,94 @@ aws lambda delete-function-concurrency --function-name "$PRICING_FUNCTION"   # r
 
 Reserved concurrency 0 lets no invocation run, so the schedule's calls are dropped and prices
 freeze. Handy for checking prices by hand. Remember to resume; `destroy.sh` removes it anyway.
+
+## Data lake
+
+```bash
+export DATA_BUCKET=$(aws cloudformation describe-stacks --stack-name "$STACK" \
+  --query "Stacks[0].Outputs[?OutputKey=='DataBucketName'].OutputValue" --output text)
+export FIREHOSE=realtime-dynamic-pricing-${ENV}-events
+```
+
+### Check the delivery stream
+
+```bash
+aws firehose describe-delivery-stream --delivery-stream-name "$FIREHOSE" \
+  --query "DeliveryStreamDescription.[DeliveryStreamStatus, Source.KinesisStreamSourceDescription.KinesisStreamARN]" \
+  --output table
+```
+
+### List the event files
+
+```bash
+aws s3 ls "s3://${DATA_BUCKET}/events/" --recursive --human-readable | tail -n 20
+```
+
+One folder per hour of arrival (UTC), one gzip file per minute while events flow.
+
+### Read one file
+
+```bash
+aws s3 cp "s3://${DATA_BUCKET}/<key from the list>" - | gunzip | head -n 5
+```
+
+### Check delivery errors
+
+```bash
+aws s3 ls "s3://${DATA_BUCKET}/errors/" --recursive | tail -n 5
+aws logs tail "/aws/kinesisfirehose/${FIREHOSE}" --since 1h
+```
+
+Both empty means every record was delivered.
+
+### Query with Athena
+
+`scripts/athena-query.sh` runs a query in the workgroup of the environment, waits for it and
+prints the result as a table with the bytes scanned. The table is `events` in the database
+`dynamic_pricing_<env>`. Column names are lowercase.
+
+```bash
+./scripts/athena-query.sh "$ENV" "SELECT type, count(*) AS events FROM events GROUP BY type ORDER BY type"
+```
+
+Events per hour, last 6 hours only (the `dt` filter limits the scan):
+
+```bash
+./scripts/athena-query.sh "$ENV" "
+SELECT dt, type, count(*) AS events
+FROM events
+WHERE dt >= date_format(current_timestamp - interval '6' hour, '%Y-%m-%d-%H')
+GROUP BY dt, type
+ORDER BY dt, type"
+```
+
+Price changes of one product with the reason:
+
+```bash
+./scripts/athena-query.sh "$ENV" "
+SELECT decidedat, previousprice, newprice, demandscore, baselinescore, reason
+FROM events
+WHERE type = 'price_changed' AND productid = 'p-005'
+ORDER BY decidedat DESC
+LIMIT 10"
+```
+
+Delay between the shop's clock and the API, a quick check of client clocks:
+
+```bash
+./scripts/athena-query.sh "$ENV" "
+SELECT approx_percentile(date_diff('millisecond', from_iso8601_timestamp(occurredat),
+                                   from_iso8601_timestamp(receivedat)), 0.5) AS median_ms
+FROM events
+WHERE type IN ('view', 'cart', 'order')"
+```
+
+### Show the table definition
+
+```bash
+aws glue get-table --database-name "dynamic_pricing_${ENV}" --name events \
+  --query "Table.[StorageDescriptor.Columns[].Name, Parameters]" --output json
+```
 
 ## Traffic generator
 

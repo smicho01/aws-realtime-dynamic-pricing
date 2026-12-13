@@ -112,6 +112,7 @@ Every price change is a `price_changed` event in the events stream (Kinesis, par
 - Keep the event with the highest `productVersion` per product: that is the latest price.
 - Drop duplicates by `eventId`: a change published twice has the same id.
 - `reason` explains the change in one sentence for people; do not parse it.
+- Each record is one JSON object followed by a newline, the same as the shopper events.
 
 Today the stream lives in the same AWS account as the pricing system, so this is for internal
 consumers (the data lake, alarms). A shop in another account polls `GET /products` instead;

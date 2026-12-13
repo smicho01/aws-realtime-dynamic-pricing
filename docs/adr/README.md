@@ -15,5 +15,6 @@ records are not rewritten.
 | [0007](0007-optimistic-locking-and-price-history-in-one-transaction.md) | Optimistic locking, price history in the same transaction | Accepted |
 | [0008](0008-contracts-checked-by-tests.md) | Contracts as committed files, checked by tests | Accepted |
 | [0009](0009-environment-settings-in-the-jar.md) | Environment settings in the jar, not in EC2 user data | Accepted |
+| [0010](0010-one-events-table-with-hourly-partitions.md) | One events table in the data lake, hourly partitions with projection | Accepted |
 
 Format: context, decision, consequences. One page at most.
