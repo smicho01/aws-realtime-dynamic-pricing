@@ -6,8 +6,12 @@
 # say "events" instead of "dynamic_pricing_np.events". Filter on dt to scan only the hours you
 # need: dt is the hour of arrival in UTC, for example '2026-12-13-10'.
 #
+# Values for the ? marks of a parameterized query follow the query, one argument each, as SQL
+# literals: strings in single quotes.
+#
 # Usage:
 #   ./scripts/athena-query.sh np "SELECT type, count(*) AS events FROM events GROUP BY type"
+#   ./scripts/athena-query.sh np "SELECT count(*) FROM events WHERE dt = ?" "'2026-12-13-10'"
 #   ./scripts/athena-query.sh np < query.sql
 # Prints at most the first 1000 rows.
 # Requires: aws CLI v2, jq
@@ -19,6 +23,7 @@ source "$(dirname "$0")/lib/common.sh"
 require_tools aws jq
 
 load_environment "${1:-}"
+PARAMETERS=("${@:3}")
 if [[ -n "${2:-}" ]]; then
   SQL="$2"
 elif [[ ! -t 0 ]]; then
@@ -31,13 +36,18 @@ fi
 WORK_GROUP="${PROJECT_NAME}-${ENVIRONMENT}"
 DATABASE="dynamic_pricing_${ENVIRONMENT}"
 
-QUERY_ID=$(aws athena start-query-execution \
-  --work-group "$WORK_GROUP" \
-  --query-execution-context "Database=${DATABASE}" \
-  --query-string "$SQL" \
-  --region "$REGION" \
-  --query "QueryExecutionId" \
-  --output text)
+START_ARGUMENTS=(
+  --work-group "$WORK_GROUP"
+  --query-execution-context "Database=${DATABASE}"
+  --query-string "$SQL"
+  --region "$REGION"
+  --query "QueryExecutionId"
+  --output text
+)
+if (( ${#PARAMETERS[@]} > 0 )); then
+  START_ARGUMENTS+=(--execution-parameters "${PARAMETERS[@]}")
+fi
+QUERY_ID=$(aws athena start-query-execution "${START_ARGUMENTS[@]}")
 
 while true; do
   execution=$(aws athena get-query-execution --query-execution-id "$QUERY_ID" --region "$REGION" --output json)

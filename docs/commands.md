@@ -520,6 +520,35 @@ FROM events
 WHERE type IN ('view', 'cart', 'order')"
 ```
 
+### Run a saved query
+
+The saved queries are described in the [deployment guide](deployment.md#saved-queries). The
+script lists them, checks the number of values and quotes them.
+
+```bash
+./scripts/athena-saved-query.sh "$ENV"
+./scripts/athena-saved-query.sh "$ENV" funnel-by-product 2026-12-13-09 2026-12-13-12
+./scripts/athena-saved-query.sh "$ENV" price-history p-007 2026-12-13-09 2026-12-13-12
+./scripts/athena-saved-query.sh "$ENV" why-price-changed p-007 "2026-12-13 14:32" "2026-12-13 14:32" "2026-12-13 14:32"
+./scripts/athena-saved-query.sh "$ENV" trending-by-hour 2026-12-13-09 2026-12-13-12
+./scripts/athena-saved-query.sh "$ENV" revenue-dynamic-vs-base 2026-12-13-09 2026-12-13-12
+```
+
+The current hour in the format of `dt`: `date -u +%Y-%m-%d-%H`.
+
+A parameterized query of your own: values follow the query as SQL literals.
+
+```bash
+./scripts/athena-query.sh "$ENV" "SELECT type, count(*) FROM events WHERE dt = ? GROUP BY type" "'$(date -u +%Y-%m-%d-%H)'"
+```
+
+### Refresh the catalogue snapshot
+
+```bash
+./scripts/export-catalog.sh "$ENV"
+./scripts/athena-query.sh "$ENV" "SELECT productid, name, baseprice, exportedat FROM products ORDER BY productid LIMIT 5"
+```
+
 ### Show the table definition
 
 ```bash

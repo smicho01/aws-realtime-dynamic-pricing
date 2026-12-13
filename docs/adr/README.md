@@ -16,5 +16,6 @@ records are not rewritten.
 | [0008](0008-contracts-checked-by-tests.md) | Contracts as committed files, checked by tests | Accepted |
 | [0009](0009-environment-settings-in-the-jar.md) | Environment settings in the jar, not in EC2 user data | Accepted |
 | [0010](0010-one-events-table-with-hourly-partitions.md) | One events table in the data lake, hourly partitions with projection | Accepted |
+| [0011](0011-saved-queries-with-execution-parameters.md) | Saved queries in the stack, with execution parameters and a catalogue snapshot | Accepted |
 
 Format: context, decision, consequences. One page at most.

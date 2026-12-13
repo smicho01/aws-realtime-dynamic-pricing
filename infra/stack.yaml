@@ -814,9 +814,37 @@ Resources:
             - { Name: productversion, Type: bigint, Comment: "price_changed only" }
             - { Name: decidedat, Type: string, Comment: "price_changed only" }
 
+  # Snapshot of the catalogue for the saved queries: product names and base prices, which the
+  # events do not carry. scripts/export-catalog.sh writes it from the products table on every
+  # deploy (newline-delimited JSON, a few KB). Not partitioned: one small file.
+  ProductsCatalogTable:
+    Type: AWS::Glue::Table
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseName: !Ref AnalyticsDatabase
+      TableInput:
+        Name: products
+        Description: Catalogue snapshot exported from the products table by scripts/export-catalog.sh.
+        TableType: EXTERNAL_TABLE
+        Parameters:
+          classification: json
+        StorageDescriptor:
+          Location: !Sub s3://${DataBucket}/catalog/products/
+          InputFormat: org.apache.hadoop.mapred.TextInputFormat
+          OutputFormat: org.apache.hadoop.hive.ql.io.HiveIgnoreKeyTextOutputFormat
+          SerdeInfo:
+            SerializationLibrary: org.openx.data.jsonserde.JsonSerDe
+          Columns:
+            - { Name: productid, Type: string }
+            - { Name: name, Type: string }
+            - { Name: category, Type: string }
+            - { Name: baseprice, Type: "decimal(12,2)" }
+            - { Name: baselinedemand, Type: int, Comment: "Normal demand score in 15 minutes" }
+            - { Name: exportedat, Type: string, Comment: "When the snapshot was taken, UTC" }
+
   # Athena workgroup: results always go to the data bucket, encrypted, whatever the client
   # asks for. A query that would scan more than 1 GB is cancelled, a guard against a runaway
-  # query on the bill (our data is a few MB). Deleting the stack deletes the saved queries too.
+  # query on the bill (our data is a few MB). The saved queries further down belong to it.
   AnalyticsWorkGroup:
     Type: AWS::Athena::WorkGroup
     Properties:
@@ -833,6 +861,303 @@ Resources:
           OutputLocation: !Sub s3://${DataBucket}/athena-results/
           EncryptionConfiguration:
             EncryptionOption: SSE_S3
+
+  # ---------------------------------------------------------------------------------------
+  # Saved queries: answers to the business questions, listed under "Saved queries" in the
+  # Athena console of the workgroup. Each takes execution parameters (the ? marks): the console
+  # asks for them, scripts/athena-saved-query.sh passes them. String values are typed with
+  # single quotes in the console. Every query filters on dt, so it reads only the hours asked
+  # for. Times are UTC. Duplicates of an event (same eventid, sent twice) are counted once.
+  # ---------------------------------------------------------------------------------------
+
+  FunnelByProductQuery:
+    Type: AWS::Athena::NamedQuery
+    Properties:
+      Name: funnel-by-product
+      Description: "Sessions that viewed, added to cart and ordered each product, with conversion rates. Parameter 1 = first hour, Parameter 2 = last hour, UTC yyyy-MM-dd-HH in single quotes, for example '2026-12-13-06', '2026-12-13-11'."
+      WorkGroup: !Ref AnalyticsWorkGroup
+      Database: !Ref AnalyticsDatabase
+      QueryString: |
+        -- Funnel per product: browsing sessions that viewed it, added it to the cart, ordered it.
+        -- PARAMETERS: the console asks for them as Parameter 1, 2, ... in this order.
+        -- Type each value in single quotes. Hours are UTC, format yyyy-MM-dd-HH.
+        --   Parameter 1 = first hour   example '2026-12-13-06'
+        --   Parameter 2 = last hour    example '2026-12-13-11'
+        WITH shopper AS (
+          SELECT productid, type, sessionid
+          FROM events
+          WHERE dt BETWEEN ? /* Parameter 1: first hour */ AND ? /* Parameter 2: last hour */
+            AND type IN ('view', 'cart', 'order')
+        ),
+        funnel AS (
+          SELECT
+            productid,
+            count(DISTINCT sessionid) FILTER (WHERE type = 'view') AS viewed,
+            count(DISTINCT sessionid) FILTER (WHERE type = 'cart') AS carted,
+            count(DISTINCT sessionid) FILTER (WHERE type = 'order') AS ordered
+          FROM shopper
+          GROUP BY productid
+        )
+        SELECT
+          f.productid AS product_id,
+          p.name,
+          f.viewed,
+          f.carted,
+          f.ordered,
+          round(100.0 * f.carted / nullif(f.viewed, 0), 1) AS view_to_cart_pct,
+          round(100.0 * f.ordered / nullif(f.carted, 0), 1) AS cart_to_order_pct,
+          round(100.0 * f.ordered / nullif(f.viewed, 0), 1) AS view_to_order_pct
+        FROM funnel f
+        LEFT JOIN products p ON p.productid = f.productid
+        ORDER BY f.ordered DESC, f.carted DESC, f.viewed DESC, f.productid
+
+  PriceHistoryQuery:
+    Type: AWS::Athena::NamedQuery
+    Properties:
+      Name: price-history
+      Description: "Every price change of one product with the demand behind it. Parameter 1 = product id, Parameter 2 = first hour, Parameter 3 = last hour, UTC yyyy-MM-dd-HH, in single quotes, for example 'p-007', '2026-12-13-06', '2026-12-13-11'."
+      WorkGroup: !Ref AnalyticsWorkGroup
+      Database: !Ref AnalyticsDatabase
+      QueryString: |
+        -- Price history of one product, oldest change first.
+        -- PARAMETERS: the console asks for them as Parameter 1, 2, ... in this order.
+        -- Type each value in single quotes. Hours are UTC, format yyyy-MM-dd-HH.
+        --   Parameter 1 = product id   example 'p-007'
+        --   Parameter 2 = first hour   example '2026-12-13-06'
+        --   Parameter 3 = last hour    example '2026-12-13-11'
+        WITH changes AS (
+          SELECT DISTINCT
+            productid, productversion, decidedat, previousprice, newprice, targetprice,
+            demandscore, baselinescore, demandratio, outcome
+          FROM events
+          WHERE type = 'price_changed'
+            AND productid = ? /* Parameter 1: product id */
+            AND dt BETWEEN ? /* Parameter 2: first hour */ AND ? /* Parameter 3: last hour */
+        )
+        SELECT
+          CAST(from_iso8601_timestamp(c.decidedat) AS timestamp(0)) AS decided_at_utc,
+          c.productversion AS version,
+          c.previousprice AS previous_price,
+          c.newprice AS new_price,
+          c.targetprice AS target_price,
+          round(100 * (c.newprice - c.previousprice) / c.previousprice, 1) AS change_pct,
+          round(100 * (c.newprice - p.baseprice) / p.baseprice, 1) AS vs_base_pct,
+          c.demandscore AS demand_score,
+          c.baselinescore AS baseline_score,
+          round(c.demandratio, 2) AS demand_ratio,
+          c.outcome
+        FROM changes c
+        LEFT JOIN products p ON p.productid = c.productid
+        ORDER BY c.productversion
+
+  WhyPriceChangedQuery:
+    Type: AWS::Athena::NamedQuery
+    Properties:
+      Name: why-price-changed
+      Description: "The price change of one product at or just before a given minute, its reason, and the demand recounted from the raw events. Parameter 1 = product id, Parameters 2, 3 and 4 = the same time, UTC yyyy-MM-dd HH:mm, in single quotes, for example 'p-007', '2026-12-13 10:32', '2026-12-13 10:32', '2026-12-13 10:32'."
+      WorkGroup: !Ref AnalyticsWorkGroup
+      Database: !Ref AnalyticsDatabase
+      QueryString: |
+        -- Why did the price change at a given minute: the last price change of the product up to
+        -- the end of that minute, with the inputs it stored, next to the demand recounted from the
+        -- raw events of the 15 minutes the pricing job looked at (by the minute the API received
+        -- each event, as the demand counter counts). Both scores should match, give or take the
+        -- events still on their way to the counter when the job ran.
+        -- PARAMETERS: the console asks for them as Parameter 1, 2, ... in this order.
+        -- Type each value in single quotes. The time is UTC, format yyyy-MM-dd HH:mm.
+        --   Parameter 1 = product id   example 'p-007'
+        --   Parameter 2 = time         example '2026-12-13 10:32'
+        --   Parameter 3 = same time    example '2026-12-13 10:32'
+        --   Parameter 4 = same time    example '2026-12-13 10:32'
+        -- Athena parameters have no names, so a value used three times is asked for three times.
+        -- Parameters 3 and 4 limit the scan to the hours around that time.
+        WITH request AS (
+          SELECT ? /* Parameter 1: product id */ AS product_id,
+                 CAST(? /* Parameter 2: time */ AS timestamp(3)) AS asked_at
+        ),
+        scoped AS (
+          SELECT e.*
+          FROM events e
+          CROSS JOIN request r
+          WHERE e.dt BETWEEN date_format(CAST(? /* Parameter 3: same time */ AS timestamp(3)) - INTERVAL '2' HOUR, '%Y-%m-%d-%H')
+                         AND date_format(CAST(? /* Parameter 4: same time */ AS timestamp(3)) + INTERVAL '1' HOUR, '%Y-%m-%d-%H')
+            AND e.productid = r.product_id
+        ),
+        price_change AS (
+          SELECT s.*, CAST(from_iso8601_timestamp(s.decidedat) AS timestamp(3)) AS decided_at
+          FROM scoped s
+          CROSS JOIN request r
+          WHERE s.type = 'price_changed'
+            AND CAST(from_iso8601_timestamp(s.decidedat) AS timestamp(3)) < r.asked_at + INTERVAL '1' MINUTE
+          ORDER BY s.productversion DESC
+          LIMIT 1
+        ),
+        demand_window AS (
+          SELECT s.eventid, arbitrary(s.type) AS type
+          FROM scoped s
+          CROSS JOIN price_change pc
+          WHERE s.type IN ('view', 'cart', 'order')
+            AND CAST(from_iso8601_timestamp(s.receivedat) AS timestamp(3))
+                BETWEEN date_trunc('minute', pc.decided_at) - INTERVAL '14' MINUTE AND pc.decided_at
+          GROUP BY s.eventid
+        ),
+        recount AS (
+          SELECT
+            count_if(type = 'view') AS views,
+            count_if(type = 'cart') AS carts,
+            count_if(type = 'order') AS orders
+          FROM demand_window
+        )
+        SELECT
+          CAST(pc.decided_at AS timestamp(0)) AS decided_at_utc,
+          pc.outcome,
+          pc.previousprice AS previous_price,
+          pc.newprice AS new_price,
+          pc.targetprice AS target_price,
+          p.baseprice AS base_price,
+          pc.demandscore AS demand_score,
+          pc.baselinescore AS baseline_score,
+          round(pc.demandratio, 2) AS demand_ratio,
+          rc.views,
+          rc.carts,
+          rc.orders,
+          rc.views + 3 * rc.carts + 10 * rc.orders AS recounted_score,
+          pc.reason
+        FROM price_change pc
+        CROSS JOIN recount rc
+        LEFT JOIN products p ON p.productid = pc.productid
+
+  TrendingByHourQuery:
+    Type: AWS::Athena::NamedQuery
+    Properties:
+      Name: trending-by-hour
+      Description: "Top 5 products by demand score (view 1, cart 3, order 10) in each hour. Parameter 1 = first hour, Parameter 2 = last hour, UTC yyyy-MM-dd-HH in single quotes, for example '2026-12-13-06', '2026-12-13-11'."
+      WorkGroup: !Ref AnalyticsWorkGroup
+      Database: !Ref AnalyticsDatabase
+      QueryString: |
+        -- Top 5 products in each hour by demand score, weighted as the pricing job weighs it:
+        -- view 1, cart 3, order 10. Hours are those in which the API received the events.
+        -- PARAMETERS: the console asks for them as Parameter 1, 2, ... in this order.
+        -- Type each value in single quotes. Hours are UTC, format yyyy-MM-dd-HH.
+        --   Parameter 1 = first hour   example '2026-12-13-06'
+        --   Parameter 2 = last hour    example '2026-12-13-11'
+        WITH shopper AS (
+          SELECT
+            eventid,
+            arbitrary(type) AS type,
+            arbitrary(productid) AS productid,
+            min(CAST(from_iso8601_timestamp(receivedat) AS timestamp(3))) AS received_at
+          FROM events
+          WHERE dt BETWEEN ? /* Parameter 1: first hour */ AND ? /* Parameter 2: last hour */
+            AND type IN ('view', 'cart', 'order')
+          GROUP BY eventid
+        ),
+        hourly AS (
+          SELECT
+            date_trunc('hour', received_at) AS hour_utc,
+            productid,
+            count_if(type = 'view') AS views,
+            count_if(type = 'cart') AS carts,
+            count_if(type = 'order') AS orders
+          FROM shopper
+          GROUP BY date_trunc('hour', received_at), productid
+        ),
+        ranked AS (
+          SELECT
+            h.*,
+            h.views + 3 * h.carts + 10 * h.orders AS demand_score,
+            row_number() OVER (
+              PARTITION BY h.hour_utc
+              ORDER BY h.views + 3 * h.carts + 10 * h.orders DESC, h.productid
+            ) AS rank_in_hour
+          FROM hourly h
+        )
+        SELECT
+          CAST(r.hour_utc AS timestamp(0)) AS hour_utc,
+          r.rank_in_hour,
+          r.productid AS product_id,
+          p.name,
+          r.demand_score,
+          r.views,
+          r.carts,
+          r.orders
+        FROM ranked r
+        LEFT JOIN products p ON p.productid = r.productid
+        WHERE r.rank_in_hour <= 5
+        ORDER BY r.hour_utc, r.rank_in_hour
+
+  RevenueDynamicVsBaseQuery:
+    Type: AWS::Athena::NamedQuery
+    Properties:
+      Name: revenue-dynamic-vs-base
+      Description: "Revenue of the orders at the dynamic price they were placed at versus the base price, per product and in total. Parameter 1 = first hour, Parameter 2 = last hour, UTC yyyy-MM-dd-HH in single quotes, for example '2026-12-13-06', '2026-12-13-11'."
+      WorkGroup: !Ref AnalyticsWorkGroup
+      Database: !Ref AnalyticsDatabase
+      QueryString: |
+        -- Revenue at the dynamic price versus the base price, per product and in total (last row).
+        -- One order is one unit. The price of an order is the new price of the last price change
+        -- of its product before the API received the order. Without such a change in the scanned
+        -- hours, it is the previous price of the first change after the order, and without any
+        -- change at all, the base price.
+        -- PARAMETERS: the console asks for them as Parameter 1, 2, ... in this order.
+        -- Type each value in single quotes. Hours are UTC, format yyyy-MM-dd-HH.
+        --   Parameter 1 = first hour   example '2026-12-13-06'
+        --   Parameter 2 = last hour    example '2026-12-13-11'
+        WITH scoped AS (
+          SELECT eventid, type, productid, receivedat, decidedat, previousprice, newprice, productversion
+          FROM events
+          WHERE dt BETWEEN ? /* Parameter 1: first hour */ AND ? /* Parameter 2: last hour */
+            AND type IN ('order', 'price_changed')
+        ),
+        orders AS (
+          SELECT
+            eventid,
+            arbitrary(productid) AS productid,
+            min(CAST(from_iso8601_timestamp(receivedat) AS timestamp(3))) AS ordered_at
+          FROM scoped
+          WHERE type = 'order'
+          GROUP BY eventid
+        ),
+        changes AS (
+          SELECT DISTINCT
+            productid,
+            productversion,
+            CAST(from_iso8601_timestamp(decidedat) AS timestamp(3)) AS decided_at,
+            previousprice,
+            newprice
+          FROM scoped
+          WHERE type = 'price_changed'
+        ),
+        priced AS (
+          SELECT
+            o.eventid,
+            o.productid,
+            max_by(c.newprice, c.productversion) FILTER (WHERE c.decided_at <= o.ordered_at) AS price_before,
+            min_by(c.previousprice, c.productversion) FILTER (WHERE c.decided_at > o.ordered_at) AS price_after
+          FROM orders o
+          LEFT JOIN changes c ON c.productid = o.productid
+          GROUP BY o.eventid, o.productid
+        ),
+        order_prices AS (
+          SELECT
+            pr.productid,
+            p.name,
+            p.baseprice AS base_price,
+            coalesce(pr.price_before, pr.price_after, p.baseprice) AS paid_price
+          FROM priced pr
+          LEFT JOIN products p ON p.productid = pr.productid
+        )
+        SELECT
+          coalesce(productid, 'TOTAL') AS product_id,
+          name,
+          count(*) AS orders,
+          sum(paid_price) AS revenue_dynamic,
+          sum(base_price) AS revenue_base,
+          sum(paid_price) - sum(base_price) AS difference,
+          round(100 * (sum(paid_price) - sum(base_price)) / nullif(sum(base_price), 0), 1) AS difference_pct
+        FROM order_prices
+        GROUP BY GROUPING SETS ((productid, name), ())
+        ORDER BY productid IS NULL, difference DESC, productid
 
 Outputs:
   Environment:
@@ -877,5 +1202,7 @@ Outputs:
     Value: !Ref AnalyticsDatabase
   EventsTableName:
     Value: !Ref EventsTable
+  ProductsCatalogTableName:
+    Value: !Ref ProductsCatalogTable
   AthenaWorkGroupName:
     Value: !Ref AnalyticsWorkGroup

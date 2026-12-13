@@ -117,11 +117,20 @@ deploy_stack() {
   change_set="deploy-$(date +%Y%m%d-%H%M%S)"
   info "Planning ${stack} (${change_set_type})"
 
+  # CloudFormation accepts at most 51,200 bytes inline. Larger templates go through the
+  # artifacts bucket (private; CloudFormation reads it with the caller's permissions).
+  local template_source=(--template-body "file://${template}")
+  if [[ -n "${TEMPLATE_BUCKET:-}" ]]; then
+    local template_key="templates/${stack}.yaml"
+    aws s3 cp "$template" "s3://${TEMPLATE_BUCKET}/${template_key}" --region "$REGION" --only-show-errors
+    template_source=(--template-url "https://${TEMPLATE_BUCKET}.s3.${REGION}.amazonaws.com/${template_key}")
+  fi
+
   local create_args=(
     --stack-name "$stack"
     --change-set-name "$change_set"
     --change-set-type "$change_set_type"
-    --template-body "file://${template}"
+    "${template_source[@]}"
     --capabilities CAPABILITY_IAM
     --tags "Key=Project,Value=${PROJECT_NAME}" "Key=Environment,Value=${environment_tag}"
     --region "$REGION"
@@ -196,6 +205,7 @@ deploy_stack "$BOOTSTRAP_STACK" infra/bootstrap.yaml false shared \
   "BudgetAlertEmail=${BUDGET_ALERT_EMAIL}"
 
 ARTIFACTS_BUCKET=$(stack_output "$BOOTSTRAP_STACK" ArtifactsBucketName)
+TEMPLATE_BUCKET="$ARTIFACTS_BUCKET"
 
 # One build from the repository root builds every module in the right order: pricing-core
 # first, because the pricing Lambda includes it. Tests run in ./mvnw verify, not here.
@@ -287,6 +297,10 @@ deploy_stack "$MAIN_STACK" infra/stack.yaml "$PROTECTED" "$ENVIRONMENT" "${MAIN_
 if [[ "$PROTECTED" != "true" ]]; then
   ./scripts/seed-products.sh "$ENVIRONMENT" --if-empty
 fi
+
+# Names and base prices for the saved Athena queries. Read-only on the table, so it runs in
+# every environment.
+./scripts/export-catalog.sh "$ENVIRONMENT"
 
 # User data runs only on the first boot, so an instance that already existed does not pick up
 # the new jar by itself. SSM Run Command restarts the service (which downloads the jar before

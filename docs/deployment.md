@@ -75,7 +75,7 @@ Every resource name contains the environment code, for example
 | Stack | Template | Contents |
 |---|---|---|
 | `realtime-dynamic-pricing-bootstrap` | `infra/bootstrap.yaml` | Artifacts bucket (Lambda code, API jar), monthly cost budget with email alerts. Shared by all environments. |
-| `realtime-dynamic-pricing-<env>` | `infra/stack.yaml` | Everything the environment runs: SSM parameter marking the environment, DynamoDB `products`, `demand`, `processed-events` and `price-history` tables, Kinesis `events` stream, API on EC2 with its security group and role, `demand-counter` Lambda with its event source mapping and dead-letter queue, `pricing` Lambda with its schedule, data lake (S3 bucket, Firehose, Glue database and `events` table, Athena workgroup). It grows step by step. |
+| `realtime-dynamic-pricing-<env>` | `infra/stack.yaml` | Everything the environment runs: SSM parameter marking the environment, DynamoDB `products`, `demand`, `processed-events` and `price-history` tables, Kinesis `events` stream, API on EC2 with its security group and role, `demand-counter` Lambda with its event source mapping and dead-letter queue, `pricing` Lambda with its schedule, data lake (S3 bucket, Firehose, Glue database with `events` and `products` tables, Athena workgroup with saved queries). It grows step by step. |
 
 ## Deploy
 
@@ -89,8 +89,11 @@ The script runs these stages in order:
    `s3://<artifacts bucket>/api/<env>/dynamic-pricing-api.jar` and each Lambda jar to
    `lambdas/<name>/<checksum>.jar` when that key is not there yet,
 3. detects your public IP, the only address allowed to call the API (`API_ALLOWED_CIDR` overrides it),
-4. environment stack (plan, approve, apply),
-5. seeds an empty products table (unprotected environments only),
+4. environment stack (plan, approve, apply); its template is uploaded to
+   `s3://<artifacts bucket>/templates/` first, because CloudFormation takes at most 51,200 bytes
+   inline,
+5. seeds an empty products table (unprotected environments only) and writes the catalogue
+   snapshot for Athena (`scripts/export-catalog.sh`),
 6. restarts the API through SSM when the instance already existed, so it loads the new jar.
 
 For each stack the plan works the same way:
@@ -288,6 +291,35 @@ over longer periods. Design: [ADR 0010](adr/0010-one-events-table-with-hourly-pa
 
 ```bash
 ./scripts/athena-query.sh np "SELECT type, count(*) AS events FROM events GROUP BY type"
+```
+
+### Saved queries
+
+Five answers to business questions are saved in the workgroup (`AWS::Athena::NamedQuery` in
+`infra/stack.yaml`) and listed under "Saved queries" in the Athena console. Design:
+[ADR 0011](adr/0011-saved-queries-with-execution-parameters.md).
+
+| Name | Question | Parameters, in order |
+|---|---|---|
+| `funnel-by-product` | How many sessions viewed, added to cart and ordered each product? | first hour, last hour |
+| `price-history` | How did the price of one product move, and on what demand? | product id, first hour, last hour |
+| `why-price-changed` | Why did the price change at 14:32? Stored reason next to the demand recounted from raw events | product id, time, time, time |
+| `trending-by-hour` | Which five products had the highest demand score in each hour? | first hour, last hour |
+| `revenue-dynamic-vs-base` | How much more (or less) did orders bring at dynamic prices than at base prices? | first hour, last hour |
+
+- **Hours** are hours of arrival in UTC, `yyyy-MM-dd-HH` (`2026-12-13-09`); only those hours
+  are scanned. **Times** are `yyyy-MM-dd HH:mm` in UTC. In the console, type every value in
+  single quotes; the script adds them.
+- **Catalogue**: names and base prices come from the Glue table `products`, a snapshot of the
+  products table that `scripts/export-catalog.sh` writes to `catalog/products/` on every deploy.
+  Run it by hand after changing the catalogue.
+- **Duplicates** (same `eventId`) are counted once. **Revenue** counts one unit per order; the
+  price of an order is the new price of the last change before it.
+
+```bash
+./scripts/athena-saved-query.sh np                                          # list with parameters
+./scripts/athena-saved-query.sh np funnel-by-product 2026-12-13-09 2026-12-13-12
+./scripts/athena-saved-query.sh np why-price-changed p-007 "2026-12-13 14:32" "2026-12-13 14:32" "2026-12-13 14:32"
 ```
 
 More queries: [commands reference](commands.md#data-lake).

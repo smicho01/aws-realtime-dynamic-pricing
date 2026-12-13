@@ -115,6 +115,7 @@ export BUDGET_ALERT_EMAIL=you@example.com   # monthly cost alert, kept out of th
 ./scripts/deploy.sh np                      # plan, approve with "yes", apply
 python3 traffic/generate.py --api-url "$API_URL" --hot-product p-007   # simulated shoppers
 ./scripts/athena-query.sh np "SELECT type, count(*) FROM events GROUP BY type"   # data lake
+./scripts/athena-saved-query.sh np                    # saved business queries (funnel, revenue, ...)
 ./scripts/destroy.sh np                     # remove the environment when you stop working
 ```
 
