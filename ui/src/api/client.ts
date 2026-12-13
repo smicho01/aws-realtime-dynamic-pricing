@@ -1,4 +1,4 @@
-import type { Product } from './types';
+import type { BatchPublishResult, Product, ShopperEvent } from './types';
 
 export const apiUrl = (import.meta.env.VITE_API_URL ?? 'http://localhost:8080').replace(/\/+$/, '');
 
@@ -12,16 +12,22 @@ export class ApiError extends Error {
   }
 }
 
-async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
-  let response: Response;
+async function request(path: string, init: RequestInit = {}): Promise<Response> {
   try {
-    response = await fetch(`${apiUrl}${path}`, { signal, headers: { Accept: 'application/json' } });
+    return await fetch(`${apiUrl}${path}`, {
+      ...init,
+      headers: { Accept: 'application/json', ...init.headers },
+    });
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') {
       throw error;
     }
     throw new ApiError(`Cannot reach the API at ${apiUrl}`);
   }
+}
+
+async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
+  const response = await request(path, { signal });
   if (!response.ok) {
     throw new ApiError(`GET ${path} answered ${response.status}`, response.status);
   }
@@ -30,4 +36,26 @@ async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
 
 export function fetchProducts(signal?: AbortSignal): Promise<Product[]> {
   return getJson<Product[]>('/products', signal);
+}
+
+const maxSendAttempts = 3;
+
+// A 503 means some events were rejected after the API's own retries; the same batch with the same
+// event ids is safe to send again because duplicates are skipped downstream.
+export async function sendEvents(events: ShopperEvent[]): Promise<BatchPublishResult> {
+  const body = JSON.stringify(events);
+  for (let attempt = 1; ; attempt++) {
+    const response = await request('/events', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body,
+    });
+    if (response.status === 202) {
+      return (await response.json()) as BatchPublishResult;
+    }
+    if (response.status !== 503 || attempt === maxSendAttempts) {
+      throw new ApiError(`POST /events answered ${response.status}`, response.status);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 300 * attempt));
+  }
 }

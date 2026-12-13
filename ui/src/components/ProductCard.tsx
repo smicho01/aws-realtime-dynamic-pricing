@@ -1,6 +1,7 @@
 import type { Product } from '../api/types';
 import type { PriceMove } from '../hooks/usePriceMoves';
 import { formatPercent, formatPrice, formatTime, percentChange } from '../format';
+import { ShopperActions } from './ShopperActions';
 
 interface ProductCardProps {
   product: Product;
@@ -43,6 +44,8 @@ export function ProductCard({ product, move }: ProductCardProps) {
           <span>Demand {product.demandScore ?? 0}</span>
         )}
       </div>
+
+      <ShopperActions productId={product.productId} />
     </article>
   );
 }
