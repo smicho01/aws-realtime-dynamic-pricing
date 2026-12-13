@@ -485,6 +485,10 @@ its bundle contains no secret.
   reported as the batch item failure, which is what sends the batch to the DLQ after the retries.
   The event source mapping itself is AWS configuration, checked on np.
 - Pricing: a full run against seeded tables produces the expected price and version.
+  Done as 20c: one run over four products (raised, lowered, cooldown, out of stock) checks prices,
+  versions, scores, price history and the `price_changed` events against their schema; the next
+  run respects the cooldown; a product changed during the run is not overwritten and gets no
+  history entry.
 
 **Security regression tests (20a):** the API integration tests also attack the token check with
 real signed tokens: no token, wrong scope, expired, other issuer, ID token, forged signature,
