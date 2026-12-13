@@ -1,0 +1,261 @@
+:root {
+  --font: 'Plus Jakarta Sans Variable', system-ui, sans-serif;
+  --bg: #f5f6f8;
+  --surface: #ffffff;
+  --border: #eceef2;
+  --text: #111827;
+  --text-2: #374151;
+  --muted: #5f6673;
+  --accent: #4f46e5;
+  --accent-soft: #eef0ff;
+  --up: #c2410c;
+  --up-soft: #fff4ed;
+  --down: #1d4ed8;
+  --down-soft: #eef4ff;
+  --ok: #16a34a;
+  --danger: #b91c1c;
+  --danger-soft: #fef2f2;
+  --radius: 16px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font);
+  -webkit-font-smoothing: antialiased;
+}
+
+.header {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 40px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--accent);
+  font-size: 20px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+}
+
+.brand__mark {
+  width: 28px;
+  height: 28px;
+  background: currentColor;
+  mask: url("/pulse.svg") center / contain no-repeat;
+}
+
+.status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  background: var(--bg);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.status__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 4px;
+  background: var(--ok);
+}
+
+.status--down .status__dot {
+  background: var(--danger);
+}
+
+.status__time {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.page {
+  max-width: 1280px;
+  margin: 0 auto;
+  padding: 32px 40px 48px;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.page__heading h1 {
+  margin: 0 0 6px;
+  font-size: 30px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+
+.page__heading p,
+.muted {
+  margin: 0;
+  color: var(--muted);
+  font-size: 15px;
+}
+
+.banner {
+  padding: 14px 18px;
+  border-radius: 12px;
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 16px;
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 20px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.card__top {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.card__category {
+  text-transform: capitalize;
+  font-weight: 600;
+}
+
+.card__name {
+  margin: 0;
+  min-height: 2.6em;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.card__price-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.card__price {
+  padding: 2px 6px;
+  margin-left: -6px;
+  border-radius: 8px;
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+
+.card__price--up {
+  color: var(--up);
+}
+
+.card__price--down {
+  color: var(--down);
+}
+
+.card__price--up.flash {
+  animation: flash-up 2.5s ease-out;
+}
+
+.card__price--down.flash {
+  animation: flash-down 2.5s ease-out;
+}
+
+@keyframes flash-up {
+  from {
+    background: var(--up-soft);
+  }
+  to {
+    background: transparent;
+  }
+}
+
+@keyframes flash-down {
+  from {
+    background: var(--down-soft);
+  }
+  to {
+    background: transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card__price.flash {
+    animation: none;
+  }
+}
+
+.pill {
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.pill--up {
+  color: var(--up);
+  background: var(--up-soft);
+}
+
+.pill--down {
+  color: var(--down);
+  background: var(--down-soft);
+}
+
+.pill--flat {
+  color: var(--text-2);
+  background: #f3f4f6;
+}
+
+.card__meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.card__move--up {
+  color: var(--up);
+}
+
+.card__move--down {
+  color: var(--down);
+}
+
+@media (max-width: 640px) {
+  .header,
+  .page {
+    padding-left: 16px;
+    padding-right: 16px;
+  }
+}
