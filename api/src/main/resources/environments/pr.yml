@@ -1,5 +1,12 @@
 # Settings of the pr environment, imported by application.yml when APP_ENVIRONMENT=pr.
 app:
   cors:
-    # The shop's own domain. Placeholder until a real shop is connected (step 21 deploys pr).
+    # The shop's own domain. Placeholder until a real shop is connected (step 22 deploys pr).
     allowed-origins: ${CORS_ALLOWED_ORIGINS:https://shop.example.com}
+
+# No OpenAPI document and no Swagger UI in production: the contract lives in docs/api/openapi.yaml.
+springdoc:
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false

@@ -10,6 +10,8 @@ import io.swagger.v3.oas.models.media.ObjectSchema;
 import io.swagger.v3.oas.models.media.Schema;
 import io.swagger.v3.oas.models.media.StringSchema;
 import io.swagger.v3.oas.models.responses.ApiResponse;
+import io.swagger.v3.oas.models.security.SecurityRequirement;
+import io.swagger.v3.oas.models.security.SecurityScheme;
 import io.swagger.v3.oas.models.servers.Server;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -26,6 +28,9 @@ import java.util.List;
  *
  * <p>The server is "/" so Swagger UI calls the same host that served the document, whether
  * that is localhost or the EC2 instance.
+ *
+ * <p>Every operation needs a bearer access token (scheme {@code bearerAuth}). The token URL
+ * differs per environment, so the document names the scopes instead of an OAuth2 flow.
  */
 @Configuration
 public class OpenApiConfig {
@@ -33,7 +38,9 @@ public class OpenApiConfig {
     public static final String PRODUCT_NOT_FOUND = "#/components/responses/ProductNotFound";
     public static final String INVALID_REQUEST = "#/components/responses/InvalidRequest";
 
-    static final String CONTRACT_VERSION = "1.0";
+    static final String CONTRACT_VERSION = "2.0";
+
+    private static final String BEARER_AUTH = "bearerAuth";
 
     private static final String PROBLEM_JSON = "application/problem+json";
 
@@ -47,9 +54,23 @@ public class OpenApiConfig {
                                 Shopper events in, demand-based prices out. A shop sends view, cart and \
                                 order events to POST /events and reads prices from /products. Prices \
                                 change at most once a minute, so reading them every minute or on page \
-                                load is enough. See docs/integration.md in the repository."""))
+                                load is enough.
+
+                                Every request needs an OAuth2 access token from the environment's \
+                                Cognito token endpoint (client credentials grant), sent as \
+                                `Authorization: Bearer <token>`. Scopes: \
+                                `dynamic-pricing-api/products.read` for GET /products/**, \
+                                `dynamic-pricing-api/events.write` for POST /events. A token is valid \
+                                for an hour: fetch it once and reuse it. See docs/integration.md in \
+                                the repository."""))
+                .addSecurityItem(new SecurityRequirement().addList(BEARER_AUTH))
                 .servers(List.of(new Server().url("/").description("The API that served this document")))
                 .components(new Components()
+                        .addSecuritySchemes(BEARER_AUTH, new SecurityScheme()
+                                .type(SecurityScheme.Type.HTTP)
+                                .scheme("bearer")
+                                .bearerFormat("JWT")
+                                .description("Cognito access token (client credentials grant)."))
                         .addSchemas("Problem", problemSchema())
                         .addResponses("ProductNotFound", problemResponse("The product does not exist."))
                         .addResponses("InvalidRequest", problemResponse(

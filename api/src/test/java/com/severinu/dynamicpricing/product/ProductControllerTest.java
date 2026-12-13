@@ -1,10 +1,14 @@
 package com.severinu.dynamicpricing.product;
 
+import com.severinu.dynamicpricing.security.ApiScopes;
+import com.severinu.dynamicpricing.security.SecurityConfig;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
+import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.security.test.context.support.WithMockUser;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.assertj.MockMvcTester;
 
@@ -17,6 +21,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.BDDMockito.given;
 
 @WebMvcTest(ProductController.class)
+@Import(SecurityConfig.class)
+@WithMockUser(authorities = ApiScopes.PRODUCTS_READ)
 class ProductControllerTest {
 
     @Autowired

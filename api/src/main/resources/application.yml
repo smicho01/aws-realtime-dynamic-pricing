@@ -34,3 +34,8 @@ app:
     stream-name: ${EVENTS_STREAM_NAME:realtime-dynamic-pricing-${app.environment}-events}
     max-retries: 8
     retry-base-delay: 200ms
+  auth:
+    # Empty: read the issuer from the SSM parameter that the stack writes.
+    issuer-uri: ${COGNITO_ISSUER_URI:}
+    issuer-parameter: /realtime-dynamic-pricing/${app.environment}/auth/issuer-uri
+    region: ${AWS_REGION:eu-west-2}

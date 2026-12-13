@@ -1,5 +1,7 @@
 package com.severinu.dynamicpricing.event;
 
+import com.severinu.dynamicpricing.security.ApiScopes;
+import com.severinu.dynamicpricing.security.SecurityConfig;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -9,6 +11,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.security.test.context.support.WithMockUser;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.assertj.MockMvcTester;
 import org.springframework.test.web.servlet.assertj.MvcTestResult;
@@ -28,7 +31,8 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
 @WebMvcTest(EventController.class)
-@Import(EventControllerTest.FixedClockConfig.class)
+@Import({EventControllerTest.FixedClockConfig.class, SecurityConfig.class})
+@WithMockUser(authorities = ApiScopes.EVENTS_WRITE)
 class EventControllerTest {
 
     private static final Instant NOW = Instant.parse("2026-12-09T17:00:00Z");

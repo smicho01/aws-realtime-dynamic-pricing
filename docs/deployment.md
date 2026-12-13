@@ -75,7 +75,7 @@ Every resource name contains the environment code, for example
 | Stack | Template | Contents |
 |---|---|---|
 | `realtime-dynamic-pricing-bootstrap` | `infra/bootstrap.yaml` | Artifacts bucket (Lambda code, API jar), monthly cost budget with email alerts. Shared by all environments. |
-| `realtime-dynamic-pricing-<env>` | `infra/stack.yaml` | Everything the environment runs: SSM parameter marking the environment, DynamoDB `products`, `demand`, `processed-events` and `price-history` tables, Kinesis `events` stream, API on EC2 with its security group and role, `demand-counter` Lambda with its event source mapping and dead-letter queue, `pricing` Lambda with its schedule, data lake (S3 bucket, Firehose, Glue database with `events` and `products` tables, Athena workgroup with saved queries). It grows step by step. |
+| `realtime-dynamic-pricing-<env>` | `infra/stack.yaml` | Everything the environment runs: SSM parameter marking the environment, DynamoDB `products`, `demand`, `processed-events` and `price-history` tables, Kinesis `events` stream, API on EC2 with its security group and role, `demand-counter` Lambda with its event source mapping and dead-letter queue, `pricing` Lambda with its schedule, data lake (S3 bucket, Firehose, Glue database with `events` and `products` tables, Athena workgroup with saved queries), Cognito user pool with its token domain, resource server, app clients `traffic-generator` and `demo-ui`, and the SSM parameter with the token issuer. It grows step by step. |
 
 ## Deploy
 
@@ -149,7 +149,8 @@ Every environment runs the API on its own EC2 instance:
   controlled by IAM and logged in CloudTrail. No SSH keys exist.
 - **Role**: read-only access to this environment's products table, `Query` on its demand and
   price-history tables (for the charts), publishing to this
-  environment's events stream, read access to this environment's jar, SSM. The AWS SDK in the API uses these credentials automatically.
+  environment's events stream, read access to this environment's jar and its token issuer
+  parameter, SSM. The AWS SDK in the API uses these credentials automatically.
 - **Startup**: user data runs once on first boot. It installs Java 21 (Amazon Corretto) and the
   systemd service `dynamic-pricing-api`, which runs as the unprivileged user `pricingapi` with
   `APP_ENVIRONMENT`, `AWS_REGION` and `PRODUCTS_TABLE_NAME` set, and downloads the current jar
@@ -165,6 +166,11 @@ Every environment runs the API on its own EC2 instance:
   zero-downtime deployments would need several instances behind a load balancer.
 - **Your IP changed** (other network, router restart): run `./scripts/deploy.sh np` again.
   The plan shows `~ update ApiSecurityGroup` with the new address.
+
+- **Authentication**: every call except health needs a Cognito access token (ADR 0012). The
+  pool is part of the environment stack, so a recreated environment has new app clients and
+  secrets; the scripts read them from the stack and Cognito each time, nothing needs updating.
+  `./scripts/check-auth.sh np` checks tokens and the API after a deploy.
 
 Commands for calling the API, opening a shell and reading logs:
 [commands reference](commands.md#api-on-ec2).
@@ -342,8 +348,11 @@ more and deletes the stack again.
 The project is not meant to run around the clock. To pay only for the hours you work:
 
 ```bash
-./scripts/deploy.sh np     # start of the session
-./scripts/destroy.sh np    # end of the session
+./scripts/deploy.sh np                    # start of the session
+./scripts/check-auth.sh np                # optional: tokens and API authentication
+./scripts/generate-traffic.sh np          # traffic, and/or
+./scripts/run-ui.sh np                    # the demo UI on http://localhost:5173
+./scripts/destroy.sh np                   # end of the session
 ```
 
 The bootstrap stack stays between sessions. It costs close to nothing.
@@ -368,5 +377,9 @@ The bootstrap stack stays between sessions. It costs close to nothing.
   here). Glue Data Catalog: the first million objects are free. KMS for the stream: the AWS
   managed key has no monthly fee and Kinesis caches data keys, so the calls stay within the
   KMS free tier.
+- Cognito: client credentials are charged per access token issued (about 0.00225 USD, no
+  free tier), nothing per user pool or app client. The generator, the demo UI and the IntelliJ
+  client each keep their token for its hour; `check-auth.sh` fetches two. A session costs well
+  under a cent.
 - The budget covers the whole account, not only this project, and only sends alerts.
   It never stops or deletes resources.

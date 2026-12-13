@@ -1,23 +1,33 @@
+# Needs api/http/http-client.private.env.json with the client credentials:
+# ./scripts/http-client-env.sh np, then pick the environment np (or local) in IntelliJ.
+
 ### List all products
 GET {{baseUrl}}/products
+Authorization: Bearer {{$auth.token("cognito")}}
 
 ### One product
 GET {{baseUrl}}/products/p-001
+Authorization: Bearer {{$auth.token("cognito")}}
 
 ### Trending: highest demand score first, products without demand left out
 GET {{baseUrl}}/products/trending?limit=5
+Authorization: Bearer {{$auth.token("cognito")}}
 
 ### Trending with a limit outside 1..30: 400 with a problem detail body
 GET {{baseUrl}}/products/trending?limit=0
+Authorization: Bearer {{$auth.token("cognito")}}
 
 ### Demand per minute for the chart, last 60 minutes by default (1 to 120)
 GET {{baseUrl}}/products/p-005/demand?minutes=15
+Authorization: Bearer {{$auth.token("cognito")}}
 
 ### Price changes for the chart, last 24 hours by default (1 to 168)
 GET {{baseUrl}}/products/p-005/price-history?hours=2
+Authorization: Bearer {{$auth.token("cognito")}}
 
 ### Product that does not exist: 404 with a problem detail body
 GET {{baseUrl}}/products/p-999
+Authorization: Bearer {{$auth.token("cognito")}}
 
 ### Health check
 GET {{baseUrl}}/actuator/health

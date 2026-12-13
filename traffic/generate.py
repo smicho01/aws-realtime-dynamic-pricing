@@ -6,17 +6,25 @@ the attention), sometimes browses related products of the same category, and goe
 funnel: view, then add to cart, then order. Events are sent in batches to POST /events, the
 same way a shop backend would, and retried with the same event ids when the API asks for it.
 
+Every request carries an OAuth2 access token of the traffic-generator app client (client
+credentials grant against Cognito). The token is fetched once and reused until shortly before
+it expires: Cognito charges per token, never per request. The client id, secret and token URL
+come from the environment (COGNITO_TOKEN_URL, COGNITO_CLIENT_ID, COGNITO_CLIENT_SECRET), never
+from the command line, where any process list would show them; scripts/generate-traffic.sh
+sets them from the stack.
+
 Only the Python standard library is used, so it runs with any Python 3.9+ without a virtualenv.
 
 Usage:
-    python3 traffic/generate.py --api-url "$API_URL" --sessions-per-minute 120 --duration 20
-    python3 traffic/generate.py --hot-product p-007        # one product goes viral
-    python3 traffic/generate.py --dry-run --duration 1     # print the plan, send nothing
+    ./scripts/generate-traffic.sh np --sessions-per-minute 120 --duration 20
+    ./scripts/generate-traffic.sh np --hot-product p-007    # one product goes viral
+    python3 traffic/generate.py --dry-run --duration 1      # print the plan, send nothing
 """
 
 from __future__ import annotations
 
 import argparse
+import base64
 import http.client
 import json
 import os
@@ -25,6 +33,7 @@ import signal
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from collections import Counter
@@ -35,6 +44,7 @@ MAX_EVENTS_PER_REQUEST = 500
 SEND_INTERVAL_SECONDS = 5
 RETRY_DELAYS_SECONDS = (1, 2, 4)
 REQUEST_TIMEOUT_SECONDS = 10
+TOKEN_REFRESH_MARGIN_SECONDS = 300
 
 
 @dataclass(frozen=True)
@@ -122,17 +132,74 @@ def shopper_event(event_type: str, product: Product, session_id: str, now: datet
     }
 
 
+class AccessTokens:
+    """Access tokens of one app client, OAuth2 client credentials grant.
+
+    One token serves every request until TOKEN_REFRESH_MARGIN_SECONDS before it expires, so an
+    hour of traffic costs one token. The secret is kept in memory only and never printed."""
+
+    def __init__(self, token_url: str, client_id: str, client_secret: str, clock=time.monotonic):
+        self.token_url = token_url
+        self._basic_credentials = base64.b64encode(f"{client_id}:{client_secret}".encode()).decode()
+        self._clock = clock
+        self._token: str | None = None
+        self._expires_at = 0.0
+        self.fetched = 0
+
+    @classmethod
+    def from_environment(cls) -> AccessTokens:
+        names = ("COGNITO_TOKEN_URL", "COGNITO_CLIENT_ID", "COGNITO_CLIENT_SECRET")
+        missing = [name for name in names if not os.environ.get(name)]
+        if missing:
+            raise SystemExit(f"Missing {', '.join(missing)}. Start the generator with scripts/generate-traffic.sh.")
+        return cls(*(os.environ[name] for name in names))
+
+    def token(self) -> str:
+        if self._token is None or self._clock() >= self._expires_at:
+            self._fetch()
+        return self._token
+
+    def invalidate(self) -> None:
+        self._token = None
+
+    def _fetch(self) -> None:
+        request = urllib.request.Request(
+            self.token_url, method="POST",
+            data=urllib.parse.urlencode({"grant_type": "client_credentials"}).encode(),
+            headers={"Content-Type": "application/x-www-form-urlencoded",
+                     "Authorization": f"Basic {self._basic_credentials}"})
+        with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
+            body = json.load(response)
+        self._token = body["access_token"]
+        self._expires_at = self._clock() + int(body["expires_in"]) - TOKEN_REFRESH_MARGIN_SECONDS
+        self.fetched += 1
+
+
 class ApiClient:
-    def __init__(self, api_url: str):
+    def __init__(self, api_url: str, tokens: AccessTokens | None = None):
         self.api_url = api_url.rstrip("/")
+        self.tokens = tokens
+
+    def _open(self, request: urllib.request.Request):
+        """Sends the request with the current token. A 401 means the token was revoked or the
+        pool was recreated: fetch a new token once and try again."""
+        for attempt in (1, 2):
+            if self.tokens is not None:
+                request.add_unredirected_header("Authorization", f"Bearer {self.tokens.token()}")
+            try:
+                return urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS)
+            except urllib.error.HTTPError as error:
+                if error.code != 401 or self.tokens is None or attempt == 2:
+                    raise
+                error.close()
+                self.tokens.invalidate()
 
     def products(self) -> list[Product]:
-        with urllib.request.urlopen(f"{self.api_url}/products", timeout=REQUEST_TIMEOUT_SECONDS) as response:
+        with self._open(urllib.request.Request(f"{self.api_url}/products")) as response:
             return [Product(item["productId"], item["category"]) for item in json.load(response)]
 
     def current_price(self, product_id: str) -> str:
-        url = f"{self.api_url}/products/{product_id}"
-        with urllib.request.urlopen(url, timeout=REQUEST_TIMEOUT_SECONDS) as response:
+        with self._open(urllib.request.Request(f"{self.api_url}/products/{product_id}")) as response:
             return str(json.load(response)["currentPrice"])
 
     def send_events(self, events: list[dict], stats: MinuteStats) -> None:
@@ -147,14 +214,15 @@ class ApiClient:
                                              headers={"Content-Type": "application/json"})
             stats.requests += 1
             try:
-                with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS):
+                with self._open(request):
                     return
             except urllib.error.HTTPError as error:
-                if error.code != 503:
-                    print(f"  ! {error.code} for a batch of {len(events)}: {error.read().decode()[:200]}",
-                          file=sys.stderr)
-                    stats.rejected_events += len(events)
-                    return
+                with error:
+                    if error.code != 503:
+                        print(f"  ! {error.code} for a batch of {len(events)}: {error.read().decode()[:200]}",
+                              file=sys.stderr)
+                        stats.rejected_events += len(events)
+                        return
             except (urllib.error.URLError, http.client.HTTPException, OSError) as error:
                 print(f"  ! attempt {attempt + 1}: {error}", file=sys.stderr)
         stats.rejected_events += len(events)
@@ -202,7 +270,7 @@ def dry_run_products() -> list[Product]:
 
 def run(args: argparse.Namespace) -> int:
     rng = random.Random(args.seed)
-    client = None if args.dry_run else ApiClient(args.api_url)
+    client = None if args.dry_run else ApiClient(args.api_url, AccessTokens.from_environment())
     products = dry_run_products() if client is None else client.products()
     simulator = ShopperSimulator(products, Funnel(), rng, args.hot_product, args.hot_share)
 
@@ -258,7 +326,8 @@ def run(args: argparse.Namespace) -> int:
             time.sleep(min(0.2, next_tick - time.monotonic()))
 
     print_minute(minute_start, stats, client.current_price(args.hot_product) if args.hot_product else None)
-    print(f"Done. Sent view {total['view']}, cart {total['cart']}, order {total['order']}.")
+    print(f"Done. Sent view {total['view']}, cart {total['cart']}, order {total['order']}. "
+          f"Access tokens fetched: {client.tokens.fetched}.")
     return 0
 
 

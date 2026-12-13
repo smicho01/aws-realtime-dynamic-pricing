@@ -4,7 +4,7 @@ How a shop connects to the pricing system: it sends what shoppers do and reads t
 Everything here is part of the contract and versioned (see [Versioning](#versioning)).
 
 ```
-  shop (backend or browser)                       pricing system
+  shop backend (token of its app client)          pricing system
   ─────────────────────────                       ──────────────
   product page shown     ── POST /events view ──>
   added to cart          ── POST /events cart ──>  demand per product and minute
@@ -17,6 +17,7 @@ Everything here is part of the contract and versioned (see [Versioning](#version
 ## Contents
 
 - [Contract files](#contract-files)
+- [Authentication](#authentication)
 - [Send shopper events](#send-shopper-events)
 - [Read prices](#read-prices)
 - [React to price changes](#react-to-price-changes)
@@ -34,8 +35,35 @@ Everything here is part of the contract and versioned (see [Versioning](#version
 | [api/events/price-changed.v1.schema.json](api/events/price-changed.v1.schema.json) | A price change as stored in the stream | `PriceChangedEventSchemaTest` |
 
 Each test fails when the code and the file differ, so a contract change is always a visible diff
-in the file. A running API serves the same OpenAPI document at `/v3/api-docs.yaml` and Swagger UI
-at `/swagger-ui.html`.
+in the file. A running np API serves the same OpenAPI document at `/v3/api-docs.yaml` and Swagger UI
+at `/swagger-ui.html`; pr does not.
+
+## Authentication
+
+Every call needs an OAuth2 access token from the environment's Amazon Cognito user pool, sent as
+`Authorization: Bearer <token>`. The shop gets its own app client (client id and secret) with
+the scopes it needs:
+
+| Scope | Opens |
+|---|---|
+| `dynamic-pricing-api/products.read` | `GET /products`, `/products/{id}`, `/products/trending`, `/products/{id}/demand`, `/products/{id}/price-history` |
+| `dynamic-pricing-api/events.write` | `POST /events` |
+| `dynamic-pricing-api/products.write` | Reserved for the product import (step 14d) |
+
+Get a token with the client credentials grant from the token URL (stack output `TokenUrl`):
+
+```bash
+curl -s -X POST "$TOKEN_URL" -u "$CLIENT_ID:$CLIENT_SECRET" \
+  -H 'Content-Type: application/x-www-form-urlencoded' -d 'grant_type=client_credentials'
+# {"access_token":"eyJ...","expires_in":3600,"token_type":"Bearer"}
+```
+
+- **Fetch once, reuse for the hour.** Every token costs money; one per request would also be
+  slow. Fetch a new one shortly before `expires_in` runs out, or once after a `401`.
+- **Only from a backend.** The client secret and the token must never reach a browser. A
+  storefront page asks the shop's backend, which calls this API.
+- `401` with `WWW-Authenticate: Bearer`: no token, an expired or foreign one. `403`: the token
+  lacks the scope. Both use problem details. Health (`/actuator/health`) needs no token.
 
 ## Send shopper events
 
@@ -131,7 +159,7 @@ system only changes `currentPrice` and never the base price.
 
 | Contract | Version | Where |
 |---|---|---|
-| HTTP API | `1.0` | `info.version` in `openapi.yaml`, set in `OpenApiConfig` |
+| HTTP API | `2.0` (2.0: bearer token required) | `info.version` in `openapi.yaml`, set in `OpenApiConfig` |
 | Stream events | `1` | `schemaVersion` in every event, `v1` in the schema file name |
 
 Within one major version only **additive** changes are allowed: a new optional field, a new
@@ -152,17 +180,18 @@ tell which fields it may expect.
 | Products | Demo seed, 30 products | The shop's import |
 | Traffic | Traffic generator, demo UI, `send-events.sh` | The real shop |
 | Pricing mode | `demo`: 1 minute cooldown, 10 % steps | `standard`: 10 minutes, 5 % (a CloudFormation rule refuses `demo`) |
-| Writes (`POST /events`) | No key; the API only answers the deployer's IP | API key (step 14d) |
-| Browser access (CORS) | The local demo UI (`http://localhost:5173`) | The shop's domain, set in `environments/pr.yml` |
+| Access | Cognito access token; the API also answers only the deployer's IP | Cognito access token of the shop's app client |
+| Browser access (CORS) | Configured for `http://localhost:5173`, unused: the demo UI goes through its dev server | Placeholder; browsers do not call the API directly |
 
 ## Checklist for a new shop
 
-1. Map your product ids to the catalogue and import the products (base price, stock).
-2. Send `view`, `cart` and `order` at the moments in the table above, with a new UUID per event
+1. Get an app client (client id and secret) and keep the secret in the backend only.
+2. Map your product ids to the catalogue and import the products (base price, stock).
+3. Send `view`, `cart` and `order` at the moments in the table above, with a new UUID per event
    and an anonymous session id.
-3. Retry `503` and network errors with the same event ids; log and fix `400`.
-4. Show `currentPrice`, cache it for at most 60 seconds, read it again at checkout.
-5. Generate a client from `docs/api/openapi.yaml` if you like (for example with
+4. Retry `503` and network errors with the same event ids; log and fix `400`.
+5. Show `currentPrice`, cache it for at most 60 seconds, read it again at checkout.
+6. Generate a client from `docs/api/openapi.yaml` if you like (for example with
    `openapi-generator`), and ignore unknown fields when parsing.
-6. Watch the price react: send a burst of views for one product in `np` and read it again a
+7. Watch the price react: send a burst of views for one product in `np` and read it again a
    minute later (`./scripts/send-events.sh np p-005 200`).

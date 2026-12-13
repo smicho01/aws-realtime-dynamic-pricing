@@ -17,7 +17,7 @@ Reference project: [kinesis-orders-pipeline](https://github.com/smicho01/kinesis
 - [Phase D: Pricing](#phase-d-pricing) (steps 11 to 13)
 - [Phase E: Shop integration and demo](#phase-e-shop-integration-and-demo) (steps 14 to 16)
 - [Phase F: Analytics](#phase-f-analytics) (steps 17 and 18)
-- [Phase G: Quality and story](#phase-g-quality-and-story) (steps 19 to 21)
+- [Phase G: Quality and story](#phase-g-quality-and-story) (steps 19 to 22)
 - [Later upgrades (optional)](#later-upgrades-optional)
 - [Costs and cleanup](#costs-and-cleanup)
 
@@ -27,7 +27,7 @@ Reference project: [kinesis-orders-pipeline](https://github.com/smicho01/kinesis
   the AWS resources it adds and how to verify it.
 - After each step: run the verification, paste the output, confirm, then update
   `README.md`, `docs/commands.md` and `docs/deployment.md`.
-- Deploy to `np` only. `pr` is created once at the end (step 21) to prove the protected flow.
+- Deploy to `np` only. `pr` is created once at the end (step 22) to prove the protected flow.
 - Run `./scripts/destroy.sh np` at the end of a working session if you will not continue
   for a few days (see [Costs and cleanup](#costs-and-cleanup)).
 
@@ -377,9 +377,9 @@ boot, so a changed parameter would not reach a running instance. Only `GET /prod
 Verify: a preflight from `http://localhost:5173` gets `Access-Control-Allow-Origin`, another
 origin gets `403`.
 
-**14d. Writes protected in `pr`.** An API key header on `POST /events`, the key in SSM
-Parameter Store (SecureString); a product import script instead of the seed in `pr`. Done right
-before step 21, the first deploy of `pr`: until then no environment needs it.
+**14d. Product import in `pr`.** A product import script instead of the seed in `pr`, running as
+an `admin` app client with the `products.write` scope (the API key planned here first is replaced
+by the Cognito tokens of step 19). Done right before step 22, the first deploy of `pr`.
 
 ### Step 15. Traffic generator
 
@@ -451,7 +451,29 @@ top trending products per hour, revenue at dynamic price versus base price.
 
 ## Phase G: Quality and story
 
-### Step 19. Integration tests
+### Step 19. API authentication (Cognito JWT)
+
+**Goal:** only known callers reach the API, each with only the rights it needs, and no secret or
+token ever reaches a browser. ADR 0012.
+
+**Create:**
+- **19a.** Cognito user pool (Lite, no users) in the environment stack, token domain, resource
+  server `dynamic-pricing-api` with scopes `products.read`, `events.write`, `products.write`, app
+  clients `traffic-generator` and `demo-ui` (client credentials, 60 minute tokens), issuer in SSM.
+  `scripts/check-auth.sh` checks the tokens.
+- **19b.** The API as an OAuth2 resource server (Spring Security): scopes per endpoint group,
+  everything else denied, issuer read from SSM on the first request, `token_use = access`
+  checked, 401/403 as problem details, contract 2.0, Swagger off in `pr`.
+- **19c.** Traffic generator, `send-events.sh` and the IntelliJ HTTP requests fetch one token
+  and reuse it for its hour.
+- **19d.** The demo UI calls a proxy in the Vite dev server, which adds the token; the browser
+  holds neither secret nor token.
+
+**Verify:** `./scripts/check-auth.sh np` (no token 401, forged token 401, real token 200),
+`./scripts/generate-traffic.sh np` ends with `Access tokens fetched: 1`, the demo UI works and
+its bundle contains no secret.
+
+### Step 20. Integration tests
 
 **Goal:** the AWS wiring is tested without AWS.
 
@@ -462,7 +484,7 @@ top trending products per hour, revenue at dynamic price versus base price.
 
 **Verify:** `./mvnw verify` passes locally with Docker running.
 
-### Step 20. Observability basics
+### Step 21. Observability basics
 
 **Goal:** failures are noticed without looking.
 
@@ -471,7 +493,7 @@ top trending products per hour, revenue at dynamic price versus base price.
 
 **Verify:** put a message in the DLQ by hand, the alarm fires and the email arrives.
 
-### Step 21. README, ADRs, `pr` environment, tag v1.0
+### Step 22. README, ADRs, `pr` environment, tag v1.0
 
 **Goal:** a portfolio-ready repository.
 
@@ -488,7 +510,7 @@ Not part of v1. v1 stays on Glue + Hive partitions + JSON.
 
 | Upgrade | What it changes | Why later |
 |---|---|---|
-| GitHub Actions with OIDC | Build, test and deploy `np` on push; no stored AWS keys. | Needs the tests from step 19 first. |
+| GitHub Actions with OIDC | Build, test and deploy `np` on push; no stored AWS keys. | Needs the tests from step 20 first. |
 | Parquet in the data lake | Firehose record format conversion using the Glue table. | Cheaper Athena scans; JSON is easier to debug first. |
 | Apache Iceberg / S3 Tables | Data lake tables with ACID, schema evolution, compaction. | Valuable once the schema is stable and data volume grows. |
 | EventBridge event bus | `price_changed` published to a bus, other systems subscribe by rule. | Only useful when there are consumers outside the stream. |

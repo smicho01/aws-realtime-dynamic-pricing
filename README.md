@@ -59,8 +59,9 @@ reason, so a SQL query can answer "why did this product cost 12 % more at 14:32?
 ## Architecture
 
 ```
-  traffic generator (Python, behaves like shoppers' browsers)
-                 |
+  traffic generator (Python, behaves like shoppers' browsers)       Cognito user pool
+                 |  ----- client credentials: one access token per hour ---->  (OAuth2, scopes)
+                 |  every call: Authorization: Bearer <JWT>
                  |  GET /products, /products/{id}, /products/trending,
                  |      /products/{id}/demand, /products/{id}/price-history
                  |  POST /events  (view / cart / order)
@@ -84,6 +85,10 @@ reason, so a SQL query can answer "why did this product cost 12 % more at 14:32?
      +-----------------------+
 ```
 
+Every call to the API carries a short-lived JWT access token of the caller's own Cognito app
+client (OAuth2 client credentials), with scopes per endpoint group; no secret or token ever
+reaches a browser ([ADR 0012](docs/adr/0012-api-authentication-with-cognito-client-credentials.md)).
+
 Pricing runs on a schedule rather than on the stream: when interest falls there are no events,
 and a stream-triggered function would never run to bring the price back down.
 
@@ -91,7 +96,8 @@ and a stream-triggered function would never run to bring the price back down.
 
 - Java 21, Spring Boot, AWS SDK for Java v2 (API and Lambdas)
 - Python 3 (traffic generator)
-- AWS: Kinesis Data Streams, Lambda, DynamoDB, SQS, Amazon Data Firehose, S3, Glue, Athena, EC2, SSM
+- AWS: Kinesis Data Streams, Lambda, DynamoDB, SQS, Amazon Data Firehose, S3, Glue, Athena, EC2, SSM, Cognito
+- Spring Security OAuth2 resource server (JWT), React + Vite demo UI
 - CloudFormation, deployed with bash scripts that show a Terraform-style plan before applying
 - JUnit 5, Testcontainers, LocalStack
 
@@ -102,6 +108,7 @@ api/            Spring Boot API: catalogue, events, trending
 pricing-core/   Pricing rules and guardrails, plain Java, no AWS dependencies
 lambdas/        Lambda functions: demand-counter, pricing
 traffic/        Traffic generator simulating shoppers
+ui/             Demo shop UI (React, Vite) with a token-adding dev proxy
 infra/          CloudFormation templates, environment map, seed data
 scripts/        Deploy, destroy and helper scripts (bash 3.2 compatible)
 docs/           Build plan, deployment guide, command reference, ADRs
@@ -113,7 +120,9 @@ docs/           Build plan, deployment guide, command reference, ADRs
 export BUDGET_ALERT_EMAIL=you@example.com   # monthly cost alert, kept out of the repository
 ./scripts/check.sh                          # build, all tests and lint before a push
 ./scripts/deploy.sh np                      # plan, approve with "yes", apply
-python3 traffic/generate.py --api-url "$API_URL" --hot-product p-007   # simulated shoppers
+./scripts/check-auth.sh np                  # tokens and API authentication end to end
+./scripts/generate-traffic.sh np --hot-product p-007   # simulated shoppers
+./scripts/run-ui.sh np                      # demo UI on http://localhost:5173
 ./scripts/athena-query.sh np "SELECT type, count(*) FROM events GROUP BY type"   # data lake
 ./scripts/athena-saved-query.sh np                    # saved business queries (funnel, revenue, ...)
 ./scripts/destroy.sh np                     # remove the environment when you stop working
@@ -126,7 +135,7 @@ Details in [docs/deployment.md](docs/deployment.md).
 - [docs/plan.md](docs/plan.md): step-by-step build plan
 - [docs/deployment.md](docs/deployment.md): environments, deploy, destroy, costs
 - [docs/commands.md](docs/commands.md): command reference
-- [docs/api/openapi.yaml](docs/api/openapi.yaml): API contract (OpenAPI 3.1), also served at `/v3/api-docs` and `/swagger-ui.html`
+- [docs/api/openapi.yaml](docs/api/openapi.yaml): API contract (OpenAPI 3.1), also served at `/v3/api-docs` and `/swagger-ui.html` (not in pr)
 - [docs/adr/](docs/adr/): architecture decision records
 - [docs/integration.md](docs/integration.md): how a real shop plugs in (events, prices, price_changed)
 

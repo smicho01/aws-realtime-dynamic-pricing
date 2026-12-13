@@ -147,8 +147,8 @@ Resources:
           Description: API access
 
   # Role of the API instance: read this environment's products, demand and price-history tables,
-  # publish to this environment's events stream, read this environment's jar, and be managed
-  # through SSM.
+  # publish to this environment's events stream, read this environment's jar and token issuer,
+  # and be managed through SSM.
   # The AWS SDK in the API picks these credentials up automatically, so no access keys exist
   # anywhere. Read-only on the table on purpose: only the pricing function changes prices.
   ApiRole:
@@ -164,7 +164,7 @@ Resources:
       ManagedPolicyArns:
         - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
       Policies:
-        - PolicyName: read-products-publish-events-read-jar
+        - PolicyName: read-products-publish-events-read-jar-and-issuer
           PolicyDocument:
             Version: "2012-10-17"
             Statement:
@@ -188,6 +188,9 @@ Resources:
               - Effect: Allow
                 Action: s3:GetObject
                 Resource: !Sub arn:aws:s3:::${ArtifactsBucketName}/api/${Environment}/*
+              - Effect: Allow
+                Action: ssm:GetParameter
+                Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectName}/${Environment}/auth/*
 
   ApiInstanceProfile:
     Type: AWS::IAM::InstanceProfile
@@ -1159,6 +1162,102 @@ Resources:
         GROUP BY GROUPING SETS ((productid, name), ())
         ORDER BY productid IS NULL, difference DESC, productid
 
+  # ---------------------------------------------------------------------------------------------
+  # API authentication: OAuth2 client credentials (machine to machine) with Amazon Cognito.
+  # Callers trade a client id and secret for a JWT access token at the token endpoint and send it
+  # as a bearer token; the API checks signature, issuer, expiry and scopes against the public
+  # keys of the pool. No users and no sign-up: the pool only issues tokens to its app clients.
+  # Lite tier: client credentials are charged per token issued (no free tier for M2M), never per
+  # app client, so every caller caches its token for the full hour. See ADR 0012.
+  # ---------------------------------------------------------------------------------------------
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub ${ProjectName}-${Environment}
+      UserPoolTier: LITE
+      DeletionProtection: !If [ShouldProtectData, ACTIVE, INACTIVE]
+      AdminCreateUserConfig:
+        AllowAdminCreateUserOnly: true
+
+  # Hosts the token endpoint (https://<prefix>.auth.<region>.amazoncognito.com/oauth2/token).
+  # Prefixes are global per region, so the stack id adds a stable random suffix.
+  UserPoolDomain:
+    Type: AWS::Cognito::UserPoolDomain
+    Properties:
+      UserPoolId: !Ref UserPool
+      Domain: !Sub
+        - ${ProjectName}-${Environment}-${Suffix}
+        - Suffix: !Select [0, !Split ["-", !Select [2, !Split ["/", !Ref AWS::StackId]]]]
+
+  # The API as an OAuth2 resource server. Scopes show up in tokens as
+  # dynamic-pricing-api/<scope> and map one to one to groups of endpoints.
+  ApiResourceServer:
+    Type: AWS::Cognito::UserPoolResourceServer
+    Properties:
+      UserPoolId: !Ref UserPool
+      Identifier: dynamic-pricing-api
+      Name: Dynamic Pricing API
+      Scopes:
+        - ScopeName: products.read
+          ScopeDescription: Read products, prices, trending, demand and price history
+        - ScopeName: events.write
+          ScopeDescription: Send shopper events
+        - ScopeName: products.write
+          ScopeDescription: Change the catalogue (product import, later)
+
+  # One app client per caller, each with only the scopes it needs, so one leaked secret can be
+  # rotated without touching the others and every token names its caller (client_id claim).
+  # Secrets never leave AWS through the stack: no output, read on demand by the scripts.
+  TrafficGeneratorClient:
+    Type: AWS::Cognito::UserPoolClient
+    DependsOn: ApiResourceServer
+    Properties:
+      UserPoolId: !Ref UserPool
+      ClientName: traffic-generator
+      GenerateSecret: true
+      AllowedOAuthFlowsUserPoolClient: true
+      AllowedOAuthFlows: [client_credentials]
+      AllowedOAuthScopes:
+        - dynamic-pricing-api/products.read
+        - dynamic-pricing-api/events.write
+      ExplicitAuthFlows: [ALLOW_REFRESH_TOKEN_AUTH]
+      AccessTokenValidity: 60
+      TokenValidityUnits:
+        AccessToken: minutes
+      EnableTokenRevocation: true
+      PreventUserExistenceErrors: ENABLED
+
+  # Used by the Vite dev server of the demo UI, never by the browser itself.
+  DemoUiClient:
+    Type: AWS::Cognito::UserPoolClient
+    DependsOn: ApiResourceServer
+    Properties:
+      UserPoolId: !Ref UserPool
+      ClientName: demo-ui
+      GenerateSecret: true
+      AllowedOAuthFlowsUserPoolClient: true
+      AllowedOAuthFlows: [client_credentials]
+      AllowedOAuthScopes:
+        - dynamic-pricing-api/products.read
+        - dynamic-pricing-api/events.write
+      ExplicitAuthFlows: [ALLOW_REFRESH_TOKEN_AUTH]
+      AccessTokenValidity: 60
+      TokenValidityUnits:
+        AccessToken: minutes
+      EnableTokenRevocation: true
+      PreventUserExistenceErrors: ENABLED
+
+  # Where the API finds the token issuer. The pool id changes whenever the stack is recreated,
+  # so it cannot live in the jar (ADR 0009); the API reads it on the first request instead.
+  # Not a secret: the issuer and its public keys are public by design.
+  IssuerUriParameter:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub /${ProjectName}/${Environment}/auth/issuer-uri
+      Type: String
+      Value: !Sub https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}
+      Description: !Sub Issuer of the access tokens accepted by the ${ProjectName} ${Environment} API.
+
 Outputs:
   Environment:
     Value: !Ref Environment
@@ -1206,3 +1305,13 @@ Outputs:
     Value: !Ref ProductsCatalogTable
   AthenaWorkGroupName:
     Value: !Ref AnalyticsWorkGroup
+  UserPoolId:
+    Value: !Ref UserPool
+  IssuerUri:
+    Value: !GetAtt IssuerUriParameter.Value
+  TokenUrl:
+    Value: !Sub https://${UserPoolDomain}.auth.${AWS::Region}.amazoncognito.com/oauth2/token
+  TrafficGeneratorClientId:
+    Value: !Ref TrafficGeneratorClient
+  DemoUiClientId:
+    Value: !Ref DemoUiClient

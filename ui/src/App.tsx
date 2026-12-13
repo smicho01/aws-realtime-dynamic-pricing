@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useState } from 'react';
-import { apiUrl, fetchProducts, fetchTrending } from './api/client';
+import { fetchProducts, fetchTrending } from './api/client';
 import { Header } from './components/Header';
 import { ProductGrid } from './components/ProductGrid';
 import { TrendingList } from './components/TrendingList';
@@ -32,7 +32,7 @@ export function App() {
 
         {error && (
           <div className="banner" role="alert">
-            {error.message}. Check that the API is running and that VITE_API_URL in ui/.env.local points to it ({apiUrl}).
+            {error.message}. Check that the API is deployed and that the UI was started with ./scripts/run-ui.sh &lt;environment&gt;.
           </div>
         )}
 

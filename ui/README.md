@@ -1,19 +1,26 @@
 # Demo UI
 
 A small React shop page for showing the system to people. It shows live prices, lets you act like
-a shopper and explains every price change. It runs locally with Vite and talks to the API of an
-environment directly, so the API must allow `http://localhost:5173` (CORS, set in
-`api/src/main/resources/environments/np.yml`).
+a shopper and explains every price change. It runs locally with Vite.
+
+The browser never talks to the API directly and never holds a secret or a token. It calls
+`/api/...` on the Vite dev server, where a small proxy (`dev-server/apiProxy.ts`) adds the access
+token of the `demo-ui` Cognito app client and forwards the call (see ADR 0012). The token is
+fetched once and kept in the dev server's memory for its hour. The proxy forwards only the calls
+the page makes, listens on localhost only and refuses requests from other origins.
 
 Needs Node 20.19+ or 22.12+.
 
 ```bash
-cd ui
-cp .env.example .env.local      # then set VITE_API_URL, for example the np API on EC2
-npm install
-npm run dev                     # http://localhost:5173
-npm run build                   # type check and production build into ui/dist
+(cd ui && npm install)          # once
+./scripts/run-ui.sh np          # from the repository root: http://localhost:5173
+(cd ui && npm run build)        # type check and production build into ui/dist
 ```
+
+`run-ui.sh` reads the API URL, token URL, client id and secret of the environment and passes them
+to the dev server as environment variables (no `VITE_` prefix, so they never reach the bundle).
+Plain `npm run dev` starts the page, but every API call then answers `503`. An old
+`ui/.env.local` with `VITE_API_URL` is no longer used and can be deleted.
 
 ## What is on the page
 

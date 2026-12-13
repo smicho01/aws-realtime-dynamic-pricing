@@ -2,6 +2,8 @@ package com.severinu.dynamicpricing.demand;
 
 import com.severinu.dynamicpricing.product.Product;
 import com.severinu.dynamicpricing.product.ProductRepository;
+import com.severinu.dynamicpricing.security.ApiScopes;
+import com.severinu.dynamicpricing.security.SecurityConfig;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.TestConfiguration;
@@ -10,6 +12,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.security.test.context.support.WithMockUser;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.assertj.MockMvcTester;
 
@@ -29,7 +32,8 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
 @WebMvcTest(DemandController.class)
-@Import(DemandControllerTest.FixedClockConfig.class)
+@Import({DemandControllerTest.FixedClockConfig.class, SecurityConfig.class})
+@WithMockUser(authorities = ApiScopes.PRODUCTS_READ)
 class DemandControllerTest {
 
     private static final Instant NOW = Instant.parse("2026-12-12T11:48:26Z");

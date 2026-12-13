@@ -1,14 +1,16 @@
 openapi: 3.1.0
 info:
-  description: "Shopper events in, demand-based prices out. A shop sends view, cart\
-    \ and order events to POST /events and reads prices from /products. Prices change\
-    \ at most once a minute, so reading them every minute or on page load is enough.\
-    \ See docs/integration.md in the repository."
+  description: |-
+    Shopper events in, demand-based prices out. A shop sends view, cart and order events to POST /events and reads prices from /products. Prices change at most once a minute, so reading them every minute or on page load is enough.
+
+    Every request needs an OAuth2 access token from the environment's Cognito token endpoint (client credentials grant), sent as `Authorization: Bearer <token>`. Scopes: `dynamic-pricing-api/products.read` for GET /products/**, `dynamic-pricing-api/events.write` for POST /events. A token is valid for an hour: fetch it once and reuse it. See docs/integration.md in the repository.
   title: Dynamic Pricing API
-  version: "1.0"
+  version: "2.0"
 servers:
 - description: The API that served this document
   url: /
+security:
+- bearerAuth: []
 tags:
 - description: "Prices out: the catalogue with current prices"
   name: Products
@@ -382,3 +384,9 @@ components:
       - productId
       - sessionId
       - type
+  securitySchemes:
+    bearerAuth:
+      bearerFormat: JWT
+      description: Cognito access token (client credentials grant).
+      scheme: bearer
+      type: http

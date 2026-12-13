@@ -1,6 +1,8 @@
 import type { BatchPublishResult, DemandHistory, PriceHistory, Product, ShopperEvent } from './types';
 
-export const apiUrl = (import.meta.env.VITE_API_URL ?? 'http://localhost:8080').replace(/\/+$/, '');
+// The Vite dev server forwards /api to the API and adds the access token there (dev-server/apiProxy.ts),
+// so the browser never holds a secret or a token.
+export const apiUrl = '/api';
 
 export class ApiError extends Error {
   constructor(
@@ -22,7 +24,7 @@ async function request(path: string, init: RequestInit = {}): Promise<Response> 
     if (error instanceof DOMException && error.name === 'AbortError') {
       throw error;
     }
-    throw new ApiError(`Cannot reach the API at ${apiUrl}`);
+    throw new ApiError('Cannot reach the dev server');
   }
 }
 

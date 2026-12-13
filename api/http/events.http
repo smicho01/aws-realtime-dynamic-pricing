@@ -1,5 +1,9 @@
+# Needs api/http/http-client.private.env.json with the client credentials:
+# ./scripts/http-client-env.sh np, then pick the environment np (or local) in IntelliJ.
+
 ### Send one view event (a single event is an array with one element)
 POST {{baseUrl}}/events
+Authorization: Bearer {{$auth.token("cognito")}}
 Content-Type: application/json
 
 [
@@ -14,6 +18,7 @@ Content-Type: application/json
 
 ### Send a small funnel: view, cart and order of one product
 POST {{baseUrl}}/events
+Authorization: Bearer {{$auth.token("cognito")}}
 Content-Type: application/json
 
 [
@@ -24,6 +29,7 @@ Content-Type: application/json
 
 ### Invalid event type: 400 with a problem detail body
 POST {{baseUrl}}/events
+Authorization: Bearer {{$auth.token("cognito")}}
 Content-Type: application/json
 
 [

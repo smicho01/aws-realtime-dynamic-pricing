@@ -3,7 +3,8 @@
 # without the traffic generator.
 #
 # Every event gets a new id from uuidgen. The API accepts at most 500 events per request,
-# so larger bursts go out in several requests.
+# so larger bursts go out in several requests. Authenticates as the traffic-generator app
+# client with one access token for the whole burst.
 #
 # Usage: ./scripts/send-events.sh <environment> <product-id> <count> [view|cart|order]
 # Example: ./scripts/send-events.sh np p-005 200          # 200 views of p-005
@@ -45,6 +46,10 @@ if [[ -z "$API_URL" || "$API_URL" == "None" ]]; then
   exit 1
 fi
 
+load_client_credentials traffic-generator
+ACCESS_TOKEN=$(fetch_access_token)
+unset CLIENT_SECRET
+
 MAX_BATCH=500
 sent=0
 while (( sent < COUNT )); do
@@ -58,7 +63,8 @@ while (( sent < COUNT )); do
         sessionId: "s-burst", occurredAt: $occurredAt
       })')
 
-  response=$(curl -s -w '\n%{http_code}' -X POST "${API_URL}/events" \
+  response=$(printf 'header = "Authorization: Bearer %s"\n' "$ACCESS_TOKEN" | curl -s --config - \
+    -w '\n%{http_code}' -X POST "${API_URL}/events" \
     -H 'Content-Type: application/json' -d "$body")
   status=$(echo "$response" | tail -n 1)
   if [[ "$status" != "202" ]]; then

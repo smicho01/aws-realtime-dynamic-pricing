@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import random
 import threading
@@ -12,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest import mock
 
 import generate
-from generate import ApiClient, Funnel, MinuteStats, Product, ShopperSimulator
+from generate import AccessTokens, ApiClient, Funnel, MinuteStats, Product, ShopperSimulator
 
 NOW = datetime(2026, 12, 12, 20, 15, 30, 123000, tzinfo=timezone.utc)
 PRODUCTS = generate.dry_run_products()
@@ -83,16 +84,32 @@ class EventFormatTest(unittest.TestCase):
 
 
 class FakeApi(BaseHTTPRequestHandler):
+    """The API on /events, the Cognito token endpoint on /oauth2/token."""
     planned_statuses: list[int] = []
     bodies: list[list[dict]] = []
+    authorizations: list[str | None] = []
+    token_requests: list[tuple[str, str]] = []
 
     def do_POST(self):
+        if self.path == "/oauth2/token":
+            self._issue_token()
+            return
+        FakeApi.authorizations.append(self.headers.get("Authorization"))
         FakeApi.bodies.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
         status = FakeApi.planned_statuses.pop(0)
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
         self.wfile.write(b"{}")
+
+    def _issue_token(self):
+        body = self.rfile.read(int(self.headers["Content-Length"])).decode()
+        FakeApi.token_requests.append((self.headers["Authorization"], body))
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        token = f"token-{len(FakeApi.token_requests)}"
+        self.wfile.write(json.dumps({"access_token": token, "expires_in": 3600, "token_type": "Bearer"}).encode())
 
     def log_message(self, *args):
         pass
@@ -105,6 +122,8 @@ class SendEventsTest(unittest.TestCase):
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.client = ApiClient(f"http://127.0.0.1:{self.server.server_port}")
         FakeApi.bodies = []
+        FakeApi.authorizations = []
+        FakeApi.token_requests = []
         sleep = mock.patch("generate.time.sleep")
         sleep.start()
         self.addCleanup(sleep.stop)
@@ -142,6 +161,73 @@ class SendEventsTest(unittest.TestCase):
 
         self.assertEqual(stats.requests, 4)
         self.assertEqual(stats.rejected_events, 1)
+
+
+class AccessTokenTest(SendEventsTest):
+    """The retry tests of SendEventsTest run again here, with tokens."""
+
+    def setUp(self):
+        super().setUp()
+        self.now = 1000.0
+        self.tokens = AccessTokens(f"http://127.0.0.1:{self.server.server_port}/oauth2/token",
+                                   "client-1", "secret-1", clock=lambda: self.now)
+        self.client = ApiClient(f"http://127.0.0.1:{self.server.server_port}", self.tokens)
+
+    def send_one(self):
+        self.client.send_events([generate.shopper_event("view", PRODUCTS[0], "s-1", NOW)], MinuteStats())
+
+    def test_asks_for_a_token_with_client_credentials(self):
+        FakeApi.planned_statuses = [202]
+
+        self.send_one()
+
+        authorization, body = FakeApi.token_requests[0]
+        self.assertEqual(authorization, "Basic " + base64.b64encode(b"client-1:secret-1").decode())
+        self.assertEqual(body, "grant_type=client_credentials")
+        self.assertEqual(FakeApi.authorizations, ["Bearer token-1"])
+
+    def test_reuses_the_token_for_many_requests(self):
+        FakeApi.planned_statuses = [202, 202, 202]
+
+        for _ in range(3):
+            self.send_one()
+            self.now += 600
+
+        self.assertEqual(self.tokens.fetched, 1)
+        self.assertEqual(FakeApi.authorizations, ["Bearer token-1"] * 3)
+
+    def test_fetches_a_new_token_shortly_before_expiry(self):
+        FakeApi.planned_statuses = [202, 202]
+
+        self.send_one()
+        self.now += 3600 - generate.TOKEN_REFRESH_MARGIN_SECONDS
+        self.send_one()
+
+        self.assertEqual(self.tokens.fetched, 2)
+        self.assertEqual(FakeApi.authorizations, ["Bearer token-1", "Bearer token-2"])
+
+    def test_401_fetches_a_new_token_once_and_retries(self):
+        FakeApi.planned_statuses = [401, 202]
+        stats = MinuteStats()
+
+        self.client.send_events([generate.shopper_event("view", PRODUCTS[0], "s-1", NOW)], stats)
+
+        self.assertEqual(FakeApi.authorizations, ["Bearer token-1", "Bearer token-2"])
+        self.assertEqual(stats.rejected_events, 0)
+
+    def test_second_401_rejects_the_batch(self):
+        FakeApi.planned_statuses = [401, 401]
+        stats = MinuteStats()
+
+        self.client.send_events([generate.shopper_event("view", PRODUCTS[0], "s-1", NOW)], stats)
+
+        self.assertEqual(self.tokens.fetched, 2)
+        self.assertEqual(stats.rejected_events, 1)
+
+    def test_missing_credentials_stop_the_generator(self):
+        with mock.patch.dict("os.environ", {}, clear=True), self.assertRaises(SystemExit) as stop:
+            AccessTokens.from_environment()
+        self.assertIn("COGNITO_CLIENT_SECRET", str(stop.exception))
 
 
 if __name__ == "__main__":

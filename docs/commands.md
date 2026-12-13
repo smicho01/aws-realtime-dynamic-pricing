@@ -25,7 +25,9 @@ export BOOTSTRAP_STACK=realtime-dynamic-pricing-bootstrap
 - [Demand counter Lambda](#demand-counter-lambda)
 - [Pricing Lambda](#pricing-lambda)
 - [Data lake](#data-lake)
+- [API authentication (Cognito)](#api-authentication-cognito)
 - [Traffic generator](#traffic-generator)
+- [Demo UI](#demo-ui)
 - [Java build](#java-build)
 - [Spring Boot API](#spring-boot-api)
 - [API contract (OpenAPI)](#api-contract-openapi)
@@ -290,8 +292,8 @@ Send the same event twice. Both calls return `202`, but the counter grows only o
 ```bash
 EVENT="[{\"eventId\": \"$(uuidgen)\", \"type\": \"order\", \"productId\": \"p-002\",
   \"sessionId\": \"s-dup\", \"occurredAt\": \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}]"
-curl -s -X POST "$API_URL/events" -H 'Content-Type: application/json' -d "$EVENT"; echo
-curl -s -X POST "$API_URL/events" -H 'Content-Type: application/json' -d "$EVENT"; echo
+api -X POST "$API_URL/events" -H 'Content-Type: application/json' -d "$EVENT"; echo
+api -X POST "$API_URL/events" -H 'Content-Type: application/json' -d "$EVENT"; echo
 ```
 
 Strictly, the two copies get different `receivedAt` values; when they fall into different
@@ -368,21 +370,21 @@ target to reach the ceiling.
 aws dynamodb scan --table-name "$PRODUCTS_TABLE" \
   --query "sort_by(Items, &productId.S)[].[productId.S, basePrice.N, currentPrice.N, demandScore.N, version.N, lastPriceChangeAt.S]" \
   --output table
-watch -n 30 "curl -s $API_URL/products/p-005 | jq -c '{currentPrice, priceUpdatedAt}'"
+while true; do api "$API_URL/products/p-005" | jq -c '{currentPrice, priceUpdatedAt}'; sleep 30; done
 ```
 
 ### Watch trending
 
 ```bash
-curl -s "$API_URL/products/trending?limit=5" | jq -c '.[] | {productId, demandScore, currentPrice}'
+api "$API_URL/products/trending?limit=5" | jq -c '.[] | {productId, demandScore, currentPrice}'
 ```
 
 Highest `demandScore` first; products without demand are left out, so a quiet shop returns
 `[]`. `limit` is 1 to 30, default 10. The score is the one of the last pricing run, so it is
 at most a minute old.
 
-`API_URL` comes from [API on EC2](#api-on-ec2). `watch` is not installed on macOS by default
-(`brew install watch`); a `while` loop with `sleep 30` does the same.
+`API_URL` comes from [API on EC2](#api-on-ec2), `api` (curl with a token) from
+[A token for curl](#a-token-for-curl-in-this-shell).
 
 ### Follow the logs
 
@@ -398,7 +400,7 @@ aws dynamodb query --table-name "realtime-dynamic-pricing-${ENV}-price-history" 
   --key-condition-expression "productId = :p" \
   --expression-attribute-values '{":p":{"S":"p-005"}}' \
   --query "Items[].[changedAt.S, previousPrice.N, newPrice.N, demandScore.N]" --output table
-curl -s "$API_URL/products/p-005/price-history?hours=2" | jq -c '.changes[] | [.changedAt, .previousPrice, .newPrice, .demandScore]'
+api "$API_URL/products/p-005/price-history?hours=2" | jq -c '.changes[] | [.changedAt, .previousPrice, .newPrice, .demandScore]'
 ```
 
 Every change is in the table and in the stream: the table feeds the chart (7 days, TTL), the
@@ -556,6 +558,58 @@ aws glue get-table --database-name "dynamic_pricing_${ENV}" --name events \
   --query "Table.[StorageDescriptor.Columns[].Name, Parameters]" --output json
 ```
 
+## API authentication (Cognito)
+
+Every API call except `/actuator/health`, `/actuator/info` and the OpenAPI document needs an
+access token of a Cognito app client (OAuth2 client credentials, ADR 0012): `products.read` for
+`GET /products/**`, `events.write` for `POST /events`. A token is valid for 60 minutes and costs
+about $0.00225, so fetch one and reuse it.
+
+### Check tokens and the API end to end
+
+```bash
+./scripts/check-auth.sh "$ENV"
+```
+
+Fetches a token for every app client and checks its claims, then calls the API without a token,
+with a forged one and with a real one. Prints no token and no secret.
+
+### A token for curl in this shell
+
+```bash
+source scripts/lib/common.sh && load_environment "$ENV"
+load_client_credentials traffic-generator && TOKEN=$(fetch_access_token) && unset CLIENT_SECRET
+api() { printf 'header = "Authorization: Bearer %s"\n' "$TOKEN" | curl -s --config - "$@"; }
+api "$API_URL/products" | jq length
+jwt_claims "$TOKEN" | jq '{client_id, scope, exp: (.exp | todate)}'
+```
+
+`api` is `curl -s` with the token, passed through stdin so it does not show in the process list.
+The examples below use it. After an hour, run the second line again.
+
+### App clients and secrets
+
+```bash
+aws cloudformation describe-stacks --stack-name "$STACK" \
+  --query "Stacks[0].Outputs[?contains(OutputKey, 'Client') || OutputKey=='TokenUrl' || OutputKey=='IssuerUri']" --output table
+aws cognito-idp list-user-pool-clients --user-pool-id "$(aws cloudformation describe-stacks --stack-name "$STACK" \
+  --query "Stacks[0].Outputs[?OutputKey=='UserPoolId'].OutputValue" --output text)" --output table
+```
+
+Secrets are never stack outputs. The scripts read them with `aws cognito-idp
+describe-user-pool-client` when needed and keep them in memory only.
+
+### IntelliJ HTTP client
+
+```bash
+./scripts/http-client-env.sh "$ENV"
+```
+
+Writes `api/http/http-client.private.env.json` (git-ignored, `chmod 600`) with the token URL and
+the traffic-generator client. The requests in `api/http/*.http` use
+`{{$auth.token("cognito")}}`; IntelliJ fetches the token once and reuses it. Run the script
+again after the environment was recreated.
+
 ## Traffic generator
 
 `traffic/generate.py` simulates shoppers through the API: Zipf-like popularity, related
@@ -564,22 +618,40 @@ library only, any Python 3.9+.
 
 ```bash
 python3 traffic/generate.py --dry-run --duration 1                      # sample events, sends nothing
-python3 traffic/generate.py --api-url "$API_URL" --duration 20          # 60 sessions per minute
-python3 traffic/generate.py --sessions-per-minute 120 --hot-product p-007 --duration 20
+./scripts/generate-traffic.sh "$ENV" --duration 20                      # 60 sessions per minute
+./scripts/generate-traffic.sh "$ENV" --sessions-per-minute 120 --hot-product p-007 --duration 20
 ```
+
+`generate-traffic.sh` runs the generator as the `traffic-generator` app client: it passes the
+API URL as `--api-url` and the token URL, client id and secret as environment variables of the
+one Python process. The generator fetches one token, reuses it until five minutes before it
+expires, fetches a new one once after a `401`, and prints `Access tokens fetched` at the end.
 
 One line per minute: sessions, events by type, requests, retries, rejected events, the top three
 products and, with `--hot-product`, its current price. `--hot-share` (default 0.3) is the share
 of sessions that land on the hot product, `--seed` fixes the popularity ranking, `--duration 0`
 runs until Ctrl+C.
 
-Watch the effect in a second terminal:
+Watch the effect in a second terminal (with `api` from [A token for curl](#a-token-for-curl-in-this-shell)):
 
 ```bash
-watch -n 30 "curl -s $API_URL/products/trending?limit=5 | jq -c '.[] | {productId, demandScore, currentPrice}'"
+while true; do api "$API_URL/products/trending?limit=5" | jq -c '.[] | {productId, demandScore, currentPrice}'; sleep 30; done
 ```
 
 Tests: `python3 -m unittest discover -s traffic -v` (also part of `scripts/check.sh`).
+
+## Demo UI
+
+```bash
+(cd ui && npm install)          # once
+./scripts/run-ui.sh "$ENV"      # http://localhost:5173
+```
+
+The page calls `/api/...` on the Vite dev server. A small proxy there (`ui/dev-server/apiProxy.ts`)
+adds the access token of the `demo-ui` app client and forwards only the calls the page makes
+(`GET /products...`, `POST /events`). The browser never sees the secret or the token, the dev
+server listens on localhost only and refuses requests from other origins. Started with plain
+`npm run dev`, the page loads but every API call answers `503`.
 
 ## Java build
 
@@ -631,11 +703,14 @@ Compiles, runs unit tests and builds `target/dynamic-pricing-api-<version>.jar`.
 ```
 
 Uses your local AWS credentials (the same as the AWS CLI) and reads
-`realtime-dynamic-pricing-np-products` and `realtime-dynamic-pricing-np-events`. The startup
+`realtime-dynamic-pricing-np-products` and `realtime-dynamic-pricing-np-events`. It accepts the
+access tokens of the np user pool, whose issuer it reads from SSM on the first request; set
+`COGNITO_ISSUER_URI` to skip the SSM call. Get a token as in
+[A token for curl](#a-token-for-curl-in-this-shell). The startup
 log shows what it targets:
 
 ```
-Version: 0.7.0-SNAPSHOT | Environment: np | Tables: realtime-dynamic-pricing-np-products, realtime-dynamic-pricing-np-demand, realtime-dynamic-pricing-np-price-history | Events stream: realtime-dynamic-pricing-np-events | region: eu-west-2 | CORS: http://localhost:5173
+Version: 0.8.0-SNAPSHOT | Environment: np | Tables: realtime-dynamic-pricing-np-products, realtime-dynamic-pricing-np-demand, realtime-dynamic-pricing-np-price-history | Events stream: realtime-dynamic-pricing-np-events | region: eu-west-2 | CORS: http://localhost:5173 | Token issuer: SSM /realtime-dynamic-pricing/np/auth/issuer-uri (read on the first request)
 ```
 
 ### Override configuration with environment variables
@@ -647,6 +722,7 @@ Version: 0.7.0-SNAPSHOT | Environment: np | Tables: realtime-dynamic-pricing-np-
 | `PRODUCTS_TABLE_NAME` | `realtime-dynamic-pricing-<env>-products` | Explicit table name |
 | `EVENTS_STREAM_NAME` | `realtime-dynamic-pricing-<env>-events` | Explicit stream name |
 | `CORS_ALLOWED_ORIGINS` | from `environments/<env>.yml` | Browser origins allowed to call the API, comma-separated |
+| `COGNITO_ISSUER_URI` | read from SSM `/realtime-dynamic-pricing/<env>/auth/issuer-uri` | Issuer of the accepted access tokens |
 
 ```bash
 APP_ENVIRONMENT=pr ./mvnw spring-boot:run
@@ -654,12 +730,14 @@ APP_ENVIRONMENT=pr ./mvnw spring-boot:run
 
 ### Call the endpoints
 
+`api` is curl with an access token, see [A token for curl](#a-token-for-curl-in-this-shell).
+
 ```bash
-curl -s localhost:8080/products | jq length                 # 30
-curl -s localhost:8080/products/p-001 | jq                  # one product
-curl -s localhost:8080/products/trending | jq               # highest demand score first
-curl -s "localhost:8080/products/p-005/demand?minutes=15" | jq -c '.minutes[] | [.minute, .score]'
-curl -s -i localhost:8080/products/p-999                    # 404, application/problem+json
+api localhost:8080/products | jq length                 # 30
+api localhost:8080/products/p-001 | jq                  # one product
+api localhost:8080/products/trending | jq               # highest demand score first
+api "localhost:8080/products/p-005/demand?minutes=15" | jq -c '.minutes[] | [.minute, .score]'
+api -i localhost:8080/products/p-999                    # 404, application/problem+json
 curl -s localhost:8080/actuator/health                      # {"status":"UP",...}
 ```
 
@@ -669,7 +747,7 @@ The body is a JSON array of 1 to 500 events. `uuidgen` creates the event id, whi
 owns: resending the same event keeps the id, so consumers can skip the duplicate.
 
 ```bash
-curl -s -X POST localhost:8080/events -H 'Content-Type: application/json' -d "[
+api -X POST localhost:8080/events -H 'Content-Type: application/json' -d "[
   {\"eventId\": \"$(uuidgen)\", \"type\": \"view\", \"productId\": \"p-007\",
    \"sessionId\": \"s-curl\", \"occurredAt\": \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}
 ]"
@@ -683,7 +761,7 @@ For a burst of many events against a deployed environment, use `./scripts/send-e
 (see [Pricing Lambda](#send-a-burst-of-demand)).
 
 The same requests are in `api/http/products.http` and `api/http/events.http` for the IntelliJ
-HTTP client (environment `local`).
+HTTP client (environment `local`, after `./scripts/http-client-env.sh np`).
 
 ## API contract (OpenAPI)
 
@@ -699,7 +777,8 @@ curl -s "$API_URL/v3/api-docs.yaml" | diff - docs/api/openapi.yaml && echo "np s
 ```
 
 Swagger UI, to read and try the endpoints in a browser: `http://localhost:8080/swagger-ui.html`
-locally, `$API_URL/swagger-ui.html` on EC2.
+locally, `$API_URL/swagger-ui.html` on np (switched off in pr). Calls from Swagger UI need a
+token: paste one under **Authorize** (`echo "$TOKEN"`); it stays in that browser tab only.
 
 ### Update the contract after an API change
 
@@ -730,13 +809,15 @@ export INSTANCE_ID=$(aws cloudformation describe-stacks --stack-name "$STACK" \
 
 ### Call the API on EC2
 
+`api` is curl with an access token, see [A token for curl](#a-token-for-curl-in-this-shell).
+
 ```bash
 curl -s "$API_URL/actuator/health"
-curl -s "$API_URL/products" | jq length
-curl -s "$API_URL/products/p-001" | jq
-curl -s "$API_URL/products/trending" | jq
-curl -s "$API_URL/products/p-005/demand?minutes=15" | jq -c '.minutes[] | [.minute, .views, .carts, .orders, .score]'
-curl -s "$API_URL/products/p-005/price-history?hours=2" | jq
+api "$API_URL/products" | jq length
+api "$API_URL/products/p-001" | jq
+api "$API_URL/products/trending" | jq
+api "$API_URL/products/p-005/demand?minutes=15" | jq -c '.minutes[] | [.minute, .views, .carts, .orders, .score]'
+api "$API_URL/products/p-005/price-history?hours=2" | jq
 curl -s "$API_URL/v3/api-docs.yaml" | head -20
 ```
 
@@ -745,8 +826,7 @@ can draw it as is. `minutes` is 1 to 120 (default 60), because the demand table 
 `/price-history` returns base price, current price and the changes since `hours` ago, oldest
 first. `hours` is 1 to 168 (default 24), because the price-history table keeps 7 days.
 
-For the IntelliJ HTTP client, put the address in `api/http/http-client.private.env.json`
-(ignored by git) under an environment named `np`.
+For the IntelliJ HTTP client run `./scripts/http-client-env.sh np` and pick the environment `np`.
 
 ### Check CORS (browser access)
 
