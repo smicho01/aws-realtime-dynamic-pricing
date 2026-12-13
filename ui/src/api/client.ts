@@ -38,6 +38,10 @@ export function fetchProducts(signal?: AbortSignal): Promise<Product[]> {
   return getJson<Product[]>('/products', signal);
 }
 
+export function fetchTrending(limit: number, signal?: AbortSignal): Promise<Product[]> {
+  return getJson<Product[]>(`/products/trending?limit=${limit}`, signal);
+}
+
 export function fetchDemand(productId: string, minutes: number, signal?: AbortSignal): Promise<DemandHistory> {
   return getJson<DemandHistory>(`/products/${encodeURIComponent(productId)}/demand?minutes=${minutes}`, signal);
 }

@@ -1,0 +1,142 @@
+.trending {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 20px 24px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.trending__heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.trending__heading h2 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.trending__hint,
+.trending__empty {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.trending__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 10px;
+}
+
+.trending__item {
+  width: 100%;
+  min-height: 44px;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background 0.15s,
+    border-color 0.15s;
+}
+
+.trending__item:hover {
+  background: #f8f9ff;
+  border-color: #c7cbfb;
+}
+
+.trending__item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.trending__rank {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: #3730a3;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.trending__body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.trending__name {
+  overflow: hidden;
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.trending__bar {
+  height: 6px;
+  border-radius: 3px;
+  background: #e0e3fd;
+  overflow: hidden;
+}
+
+.trending__bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: #5b5bd6;
+  transition: width 0.4s ease-out;
+}
+
+.trending__meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.trending__price {
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.trending__price--up {
+  color: var(--up);
+}
+
+.trending__price--down {
+  color: var(--down);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .trending__bar-fill {
+    transition: none;
+  }
+}

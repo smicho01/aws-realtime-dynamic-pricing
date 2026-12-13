@@ -33,10 +33,14 @@
 }
 
 .detail__eyebrow {
+  display: block;
   font-size: 12px;
   font-weight: 600;
   color: var(--muted);
-  text-transform: capitalize;
+}
+
+.detail__eyebrow::first-letter {
+  text-transform: uppercase;
 }
 
 .detail__title {

@@ -1,7 +1,8 @@
 import { lazy, Suspense, useCallback, useState } from 'react';
-import { fetchProducts, apiUrl } from './api/client';
+import { apiUrl, fetchProducts, fetchTrending } from './api/client';
 import { Header } from './components/Header';
 import { ProductGrid } from './components/ProductGrid';
+import { TrendingList } from './components/TrendingList';
 import { usePolling } from './hooks/usePolling';
 import { usePriceMoves } from './hooks/usePriceMoves';
 
@@ -9,9 +10,12 @@ import { usePriceMoves } from './hooks/usePriceMoves';
 const ProductDetail = lazy(() => import('./components/ProductDetail').then((module) => ({ default: module.ProductDetail })));
 
 const pricePollIntervalMs = 5_000;
+const trendingLimit = 5;
+const loadTrending = (signal: AbortSignal) => fetchTrending(trendingLimit, signal);
 
 export function App() {
   const { data: products, error, lastSuccessAt } = usePolling(fetchProducts, pricePollIntervalMs);
+  const { data: trending } = usePolling(loadTrending, pricePollIntervalMs);
   const moves = usePriceMoves(products);
   const [selectedProductId, setSelectedProductId] = useState<string | undefined>();
   const closeDetail = useCallback(() => setSelectedProductId(undefined), []);
@@ -31,6 +35,8 @@ export function App() {
             {error.message}. Check that the API is running and that VITE_API_URL in ui/.env.local points to it ({apiUrl}).
           </div>
         )}
+
+        {!error && <TrendingList products={trending} onOpen={setSelectedProductId} />}
 
         {products === undefined && !error && <p className="muted">Loading products…</p>}
         {products && <ProductGrid products={products} moves={moves} onOpen={setSelectedProductId} />}
