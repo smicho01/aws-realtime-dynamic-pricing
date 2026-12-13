@@ -138,6 +138,7 @@ Details in [docs/deployment.md](docs/deployment.md).
 - [docs/api/openapi.yaml](docs/api/openapi.yaml): API contract (OpenAPI 3.1), also served at `/v3/api-docs` and `/swagger-ui.html` (not in pr)
 - [docs/adr/](docs/adr/): architecture decision records
 - [docs/integration.md](docs/integration.md): how a real shop plugs in (events, prices, price_changed)
+- [docs/security.md](docs/security.md): how the API is secured (Cognito JWT, scopes, secrets), other controls, known gaps
 
 ## Origins
 
