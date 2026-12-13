@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Runs every check worth running before a push:
 #   1. Java build and all tests of all modules (./mvnw verify), including the API contract test
+#      and the integration tests (*IT) against LocalStack, which need a running Docker
 #   2. Syntax of the shell scripts (bash -n)
 #   3. Lint of the shell scripts (shellcheck)
 #   4. Lint of the CloudFormation templates (cfn-lint)
 #   5. Traffic generator tests (python3)
 #
-# A missing optional tool (shellcheck, cfn-lint, python3) skips its check with a warning instead of
+# A missing optional tool (Docker, shellcheck, cfn-lint, python3) skips its check with a warning instead of
 # failing. Every check runs even after one fails; the summary lists the failures and the script
 # exits with 1 if there are any.
 #
@@ -46,7 +47,14 @@ lint_shell_scripts() {
   (cd scripts && shellcheck -x ./*.sh lib/common.sh)
 }
 
-run_check "Java build and tests" ./mvnw -q verify
+if docker info >/dev/null 2>&1; then
+  run_check "Java build and tests" ./mvnw -q verify
+else
+  run_check "Java build and unit tests" ./mvnw -q verify -DskipITs
+  warn "Skipped: integration tests (Docker is not running)"
+  skipped_checks="${skipped_checks}  - Integration tests"$'\n'
+  echo
+fi
 run_check "Shell script syntax" bash -n scripts/*.sh scripts/lib/common.sh
 
 if command -v shellcheck >/dev/null 2>&1; then

@@ -18,5 +18,6 @@ records are not rewritten.
 | [0010](0010-one-events-table-with-hourly-partitions.md) | One events table in the data lake, hourly partitions with projection | Accepted |
 | [0011](0011-saved-queries-with-execution-parameters.md) | Saved queries in the stack, with execution parameters and a catalogue snapshot | Accepted |
 | [0012](0012-api-authentication-with-cognito-client-credentials.md) | API authentication with Cognito, OAuth2 client credentials | Accepted |
+| [0013](0013-integration-tests-on-localstack.md) | Integration tests on LocalStack, security regression tests with real tokens | Accepted |
 
 Format: context, decision, consequences. One page at most.

@@ -482,6 +482,14 @@ its bundle contains no secret.
 - Demand counter: duplicate events are counted once; a poison record goes to the DLQ path.
 - Pricing: a full run against seeded tables produces the expected price and version.
 
+**Security regression tests (20a):** the API integration tests also attack the token check with
+real signed tokens: no token, wrong scope, expired, other issuer, ID token, forged signature,
+unknown key, `alg: none`, HS256 keyed with the public key, a scope added after signing, a token
+in the query string, and endpoints outside the allowlist. A pr-settings test checks that Swagger
+is off and the demo UI origin is refused.
+
+**Split:** 20a API, 20b demand counter, 20c pricing.
+
 **Verify:** `./mvnw verify` passes locally with Docker running.
 
 ### Step 21. Observability basics

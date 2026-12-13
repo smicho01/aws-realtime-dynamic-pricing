@@ -168,6 +168,33 @@ without printing any secret or token:
 It costs one token per app client. The unit tests of the API cover the same rules (scopes,
 issuer, `token_use`, 401/403 bodies) without AWS.
 
+## Security regression tests
+
+`AccessTokenAttacksIT` runs on every `./mvnw verify`, so a change that weakens the token check
+fails the build before it reaches AWS. It starts the whole API, signs real RS256 tokens with a
+key pair made for the test run and serves the public key as JWKS, exactly as Cognito does. A
+valid token is the control case; each other test changes one thing and expects the request to
+be stopped before any controller runs:
+
+| Attempt | Expected |
+|---|---|
+| No token | 401 |
+| Expired token | 401 |
+| Token from another issuer (another user pool) | 401 |
+| ID token (`token_use = id`) or no `token_use` | 401 |
+| Signed by another key that reuses the real key id | 401 |
+| Signed by an unknown key | 401 |
+| Unsigned, `alg: none` | 401 |
+| HS256 with the public key as the HMAC secret (algorithm confusion) | 401 |
+| Valid token with a scope added to the payload after signing | 401 |
+| Token in the query string (`?access_token=`) | 401 |
+| `products.read` on `POST /events`, `events.write` on `GET /products`, no scope | 403 |
+| Every scope on an endpoint outside the allowlist (`DELETE /products/{id}`, `/actuator/env`) | 403 |
+
+Every 401 carries the fixed problem body and never echoes the token. `ProductionSettingsIT`
+starts the API with the `pr` settings and checks that the OpenAPI document and Swagger UI are
+off and that the demo UI origin is refused by CORS. See ADR 0013.
+
 ## Other controls
 
 - **Network**: the API instance accepts only its port, and only from one allowed address
