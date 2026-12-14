@@ -25,6 +25,7 @@ export BOOTSTRAP_STACK=realtime-dynamic-pricing-bootstrap
 - [Demand counter Lambda](#demand-counter-lambda)
 - [Pricing Lambda](#pricing-lambda)
 - [Data lake](#data-lake)
+- [Alarms](#alarms)
 - [API authentication (Cognito)](#api-authentication-cognito)
 - [Traffic generator](#traffic-generator)
 - [Demo UI](#demo-ui)
@@ -558,6 +559,120 @@ aws glue get-table --database-name "dynamic_pricing_${ENV}" --name events \
   --query "Table.[StorageDescriptor.Columns[].Name, Parameters]" --output json
 ```
 
+## Alarms
+
+### Show the state of every alarm
+
+```bash
+aws cloudwatch describe-alarms \
+  --alarm-name-prefix "realtime-dynamic-pricing-$ENV-" \
+  --query "MetricAlarms[].[AlarmName, StateValue, StateUpdatedTimestamp]" \
+  --output table
+```
+
+### Show why an alarm changed state
+
+```bash
+aws cloudwatch describe-alarm-history \
+  --alarm-name "realtime-dynamic-pricing-$ENV-demand-counter-dlq" \
+  --history-item-type StateUpdate \
+  --query "AlarmHistoryItems[].[Timestamp, HistorySummary]" \
+  --output table
+```
+
+### Check the email subscription
+
+```bash
+TOPIC_ARN=$(aws cloudformation describe-stacks --stack-name "$BOOTSTRAP_STACK" \
+  --query "Stacks[0].Outputs[?OutputKey=='AlertsTopicArn'].OutputValue" --output text)
+aws sns list-subscriptions-by-topic --topic-arn "$TOPIC_ARN" \
+  --query "Subscriptions[].[Protocol, SubscriptionArn]" --output table
+```
+
+`PendingConfirmation` means the link in the confirmation email was not clicked yet.
+
+### Check the API health now
+
+Runs the probe once, the way the schedule does, and prints the result:
+
+```bash
+./scripts/probe-api.sh "$ENV"
+```
+
+### Run the security probe now
+
+Tries every attack of the live probe and prints one line per attempt. All must be `BLOCKED`:
+
+```bash
+./scripts/probe-api.sh "$ENV" security
+```
+
+Without the script:
+
+```bash
+aws lambda invoke \
+  --function-name "realtime-dynamic-pricing-$ENV-api-probe" \
+  --payload '{"check":"security"}' \
+  --cli-binary-format raw-in-base64-out \
+  /dev/stdout | jq
+```
+
+### Security probe runs in the logs (Logs Insights)
+
+```bash
+QUERY_ID=$(aws logs start-query \
+  --log-group-name "/aws/lambda/realtime-dynamic-pricing-$ENV-api-probe" \
+  --start-time "$(( $(date +%s) - 86400 ))" \
+  --end-time "$(date +%s)" \
+  --query-string 'filter message like /Security probe (finished|breach)/
+    | fields @timestamp, message, attempts, blocked, SecurityProbeBreaches
+    | sort @timestamp desc' \
+  --query queryId --output text)
+sleep 5
+aws logs get-query-results --query-id "$QUERY_ID" --output json \
+  | jq -r '.results[] | map(.value) | @tsv'
+```
+
+### Follow the probe logs
+
+```bash
+aws logs tail "/aws/lambda/realtime-dynamic-pricing-$ENV-api-probe" --follow --format short
+```
+
+### API health over the last hours
+
+```bash
+aws cloudwatch get-metric-statistics \
+  --namespace RealtimeDynamicPricing \
+  --metric-name ApiHealthy \
+  --dimensions Name=Environment,Value="$ENV" \
+  --start-time "$(date -u -v-3H +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '-3 hours' +%Y-%m-%dT%H:%M:%SZ)" \
+  --end-time "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  --period 900 \
+  --statistics Minimum \
+  --query "sort_by(Datapoints, &Timestamp)[].[Timestamp, Minimum]" \
+  --output table
+```
+
+`1.0` means every check in those 15 minutes was healthy.
+
+### Test that alarms reach the inbox
+
+```bash
+./scripts/test-alerts.sh "$ENV"
+```
+
+### Send only the email, without waiting for a metric
+
+Sets the alarm state by hand. It goes back to the real state at the next evaluation.
+
+```bash
+aws cloudwatch set-alarm-state \
+  --alarm-name "realtime-dynamic-pricing-$ENV-pricing-errors" \
+  --state-value ALARM \
+  --state-reason "Manual test of the alert email"
+```
+
 ## API authentication (Cognito)
 
 Every API call except `/actuator/health`, `/actuator/info` and the OpenAPI document needs an
@@ -656,7 +771,7 @@ server listens on localhost only and refuses requests from other origins. Starte
 ## Java build
 
 The root `pom.xml` aggregates every Java module: `pricing-core`, `lambdas/demand-counter`,
-`lambdas/pricing` and `api`. It is also the parent of the plain Java modules, so their Java,
+`lambdas/pricing`, `lambdas/api-probe` and `api`. It is also the parent of the plain Java modules, so their Java,
 dependency and plugin versions live in one place. The API inherits from Spring Boot instead.
 
 ### Build and test everything
@@ -673,6 +788,7 @@ Runs from the repository root, module by module, and ends with a `Reactor Summar
 ./mvnw verify -pl pricing-core
 ./mvnw verify -pl lambdas/demand-counter -am   # -am also builds the modules it depends on
 ./mvnw verify -pl lambdas/pricing -am          # pricing-core first, then the pricing Lambda
+./mvnw verify -pl lambdas/api-probe
 ```
 
 ### Coverage of the pricing rules

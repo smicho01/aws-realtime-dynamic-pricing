@@ -106,7 +106,7 @@ and a stream-triggered function would never run to bring the price back down.
 ```
 api/            Spring Boot API: catalogue, events, trending
 pricing-core/   Pricing rules and guardrails, plain Java, no AWS dependencies
-lambdas/        Lambda functions: demand-counter, pricing
+lambdas/        Lambda functions: demand-counter, pricing, api-probe
 traffic/        Traffic generator simulating shoppers
 ui/             Demo shop UI (React, Vite) with a token-adding dev proxy
 infra/          CloudFormation templates, environment map, seed data

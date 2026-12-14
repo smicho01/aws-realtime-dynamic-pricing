@@ -202,9 +202,11 @@ fi
 info "Environment: ${ENVIRONMENT} (protected: ${PROTECTED})"
 
 deploy_stack "$BOOTSTRAP_STACK" infra/bootstrap.yaml false shared \
-  "BudgetAlertEmail=${BUDGET_ALERT_EMAIL}"
+  "BudgetAlertEmail=${BUDGET_ALERT_EMAIL}" \
+  "AlertEmail=${ALERT_EMAIL:-$BUDGET_ALERT_EMAIL}"
 
 ARTIFACTS_BUCKET=$(stack_output "$BOOTSTRAP_STACK" ArtifactsBucketName)
+ALERTS_TOPIC_ARN=$(stack_output "$BOOTSTRAP_STACK" AlertsTopicArn)
 TEMPLATE_BUCKET="$ARTIFACTS_BUCKET"
 
 # One build from the repository root builds every module in the right order: pricing-core
@@ -256,6 +258,22 @@ upload_lambda pricing
 PRICING_KEY="$LAMBDA_CODE_KEY"
 PRICING_SHA256="$LAMBDA_CODE_SHA256"
 
+upload_lambda api-probe
+API_PROBE_KEY="$LAMBDA_CODE_KEY"
+
+# The api-probe Lambda runs inside the default VPC, where the API instance runs, so it can reach
+# the API on its private address. The first subnet by availability zone keeps the choice stable
+# between deploys; every subnet of the VPC reaches the instance.
+PROBE_SUBNET_ID=$(aws ec2 describe-subnets \
+  --filters Name=default-for-az,Values=true \
+  --region "$REGION" \
+  --query "sort_by(Subnets, &AvailabilityZone)[0].SubnetId" \
+  --output text)
+if [[ -z "$PROBE_SUBNET_ID" || "$PROBE_SUBNET_ID" == "None" ]]; then
+  error "No default subnet found in ${REGION}. The API and its probe run in the default VPC."
+  exit 1
+fi
+
 # The API is reachable only from one address. API_ALLOWED_CIDR overrides the
 # detected public IP, so the address never has to be stored in the repository.
 if [[ -n "${API_ALLOWED_CIDR:-}" ]]; then
@@ -285,6 +303,9 @@ MAIN_PARAMETERS+=(
   "DemandCounterCodeSha256=${DEMAND_COUNTER_SHA256}"
   "PricingCodeKey=${PRICING_KEY}"
   "PricingCodeSha256=${PRICING_SHA256}"
+  "AlertsTopicArn=${ALERTS_TOPIC_ARN}"
+  "ApiProbeCodeKey=${API_PROBE_KEY}"
+  "ProbeSubnetId=${PROBE_SUBNET_ID}"
 )
 
 # Instance id before the deploy. Empty when the instance does not exist yet.
@@ -335,3 +356,14 @@ aws cloudformation describe-stacks \
   --region "$REGION" \
   --query "Stacks[0].Outputs" \
   --output table
+
+# Alarms reach the inbox only after the link in AWS's confirmation email was clicked once.
+# The subscription is not a secret, but its endpoint is a personal address: only its state is printed.
+PENDING_SUBSCRIPTIONS=$(aws sns list-subscriptions-by-topic \
+  --topic-arn "$ALERTS_TOPIC_ARN" \
+  --region "$REGION" \
+  --query "length(Subscriptions[?SubscriptionArn=='PendingConfirmation'])" \
+  --output text)
+if [[ "$PENDING_SUBSCRIPTIONS" != "0" ]]; then
+  warn "The alerts email subscription is not confirmed yet. Click the link in the email from AWS Notifications."
+fi

@@ -16,6 +16,8 @@ and change nothing until you approve it.
 - [Demand counter Lambda](#demand-counter-lambda)
 - [Pricing Lambda](#pricing-lambda)
 - [Data lake](#data-lake)
+- [API probe](#api-probe)
+- [Alarms and alerts](#alarms-and-alerts)
 - [Destroy](#destroy)
 - [Working session routine](#working-session-routine)
 - [Costs](#costs)
@@ -33,6 +35,9 @@ and change nothing until you approve it.
   ```bash
   export BUDGET_ALERT_EMAIL=you@example.com
   ```
+
+  The same address receives the CloudWatch alarms. `ALERT_EMAIL` sends them to another
+  address instead.
 
 ## Environments
 
@@ -74,8 +79,8 @@ Every resource name contains the environment code, for example
 
 | Stack | Template | Contents |
 |---|---|---|
-| `realtime-dynamic-pricing-bootstrap` | `infra/bootstrap.yaml` | Artifacts bucket (Lambda code, API jar), monthly cost budget with email alerts. Shared by all environments. |
-| `realtime-dynamic-pricing-<env>` | `infra/stack.yaml` | Everything the environment runs: SSM parameter marking the environment, DynamoDB `products`, `demand`, `processed-events` and `price-history` tables, Kinesis `events` stream, API on EC2 with its security group and role, `demand-counter` Lambda with its event source mapping and dead-letter queue, `pricing` Lambda with its schedule, data lake (S3 bucket, Firehose, Glue database with `events` and `products` tables, Athena workgroup with saved queries), Cognito user pool with its token domain, resource server, app clients `traffic-generator` and `demo-ui`, and the SSM parameter with the token issuer. It grows step by step. |
+| `realtime-dynamic-pricing-bootstrap` | `infra/bootstrap.yaml` | Artifacts bucket (Lambda code, API jar), monthly cost budget with email alerts, SNS topic `realtime-dynamic-pricing-alerts` with your email subscribed, used by the alarms of every environment. Shared by all environments. |
+| `realtime-dynamic-pricing-<env>` | `infra/stack.yaml` | Everything the environment runs: SSM parameter marking the environment, DynamoDB `products`, `demand`, `processed-events` and `price-history` tables, Kinesis `events` stream, API on EC2 with its security group and role, `demand-counter` Lambda with its event source mapping and dead-letter queue, `pricing` Lambda with its schedule, data lake (S3 bucket, Firehose, Glue database with `events` and `products` tables, Athena workgroup with saved queries), Cognito user pool with its token domain, resource server, app clients `traffic-generator` and `demo-ui`, the SSM parameter with the token issuer, the `api-probe` Lambda with its security group and schedule, and CloudWatch alarms. It grows step by step. |
 
 ## Deploy
 
@@ -330,6 +335,127 @@ Five answers to business questions are saved in the workgroup (`AWS::Athena::Nam
 
 More queries: [commands reference](commands.md#data-lake).
 
+## API probe
+
+`api-probe` is a small Java Lambda that checks the running API the way a monitor would. It runs
+inside the default VPC, next to the API instance, and calls the API on its private address. That
+keeps port 8080 closed to the internet: the API security group admits your address
+(`ApiAllowedCidr`) and the probe's security group, nothing else. The probe's own security group
+allows outbound connections to the API port only.
+
+- **Health** (every 5 minutes, EventBridge Scheduler): `GET /actuator/health`, the one endpoint
+  without a token. Healthy means HTTP 200 with `"status":"UP"` within 5 seconds. The result is
+  the metric `ApiHealthy` (1 or 0) in the namespace `RealtimeDynamicPricing`, dimension
+  `Environment`, which the `api-health` alarm watches.
+- **Metrics without AWS calls**: the probe prints one JSON line per check in Embedded Metric
+  Format, and CloudWatch Logs turns it into the metric. The function has no internet access, no
+  VPC endpoint and no permission beyond its logs and network interface.
+- **Security** (every 6 hours): 16 attempts to get into the API without credentials (no token,
+  forged and expired tokens, `alg: none`, token in the query string, closed methods and paths,
+  CORS from a foreign site; one more in `pr`). Every attempt must be refused. The number that
+  got through is the metric `SecurityProbeBreaches`, watched by the `security-probe-breach`
+  alarm. Details and the full list in [security](security.md#live-security-probe).
+- **No credentials**: the probe holds no client id, secret or token. Its forged tokens are
+  signed with a key made fresh for each run. The issuer it puts in them is public.
+- **Run it by hand**: `./scripts/probe-api.sh <env>` (health) or
+  `./scripts/probe-api.sh <env> security` (prints each attempt and its outcome).
+- **Deploy**: `deploy.sh` picks the first default subnet of the region (stable between deploys)
+  and passes it as `ProbeSubnetId`. A Lambda in a VPC needs a network interface, which AWS
+  creates when the function is created and removes some minutes after it is deleted, so
+  creating and destroying `np` can take a few minutes longer.
+- **Logs**: `/aws/lambda/realtime-dynamic-pricing-<env>-api-probe`, one `API healthy` or
+  `API unhealthy` line per health check, with `statusCode`, `latencyMs` and the `problem`; one
+  `Security probe attempt` line per attempt (`attempt`, `statusCode`, `outcome`) and a
+  `Security probe finished` or `Security probe breach` line per security run.
+
+## Alarms and alerts
+
+Failures are noticed without looking: CloudWatch alarms email the SNS topic
+`realtime-dynamic-pricing-alerts` of the bootstrap stack when they fire. The alarm name in the
+subject says which environment it is. There is no email when an alarm returns to OK:
+CloudWatch would also send one for every new alarm going from "no data" to OK, so every deploy
+of a fresh `np` would fill the inbox. Check the current state with
+[the commands reference](commands.md#show-the-state-of-every-alarm).
+
+| Alarm | Fires when |
+|---|---|
+| `<env>-demand-counter-errors` | the demand-counter Lambda failed at least once in 5 minutes |
+| `<env>-pricing-errors` | a pricing run failed in the last 5 minutes |
+| `<env>-demand-counter-dlq` | the dead-letter queue holds a batch the demand-counter gave up on |
+| `<env>-demand-counter-lag` | the demand-counter is more than 2 minutes behind the stream, 3 minutes out of 5 |
+| `<env>-api-health` | the API did not answer `UP` to the probe twice in a row (about 10 minutes) |
+| `<env>-api-probe-errors` | the probe itself failed, so nobody checks the API health or security |
+| `<env>-security-probe-breach` | an attempt of the security probe got into the API |
+
+All names start with `realtime-dynamic-pricing-`. No traffic means no metrics, and that is
+not treated as a failure.
+
+### What to do when an alarm fires
+
+An alarm email is a signal to look, not proof of lost data. Start with the alarm description in
+the email, then:
+
+- **`demand-counter-dlq`**: the demand-counter gave up on a batch of events after 3 retries, so
+  those views, carts and orders were not counted and prices did not react to them. Run
+  `./scripts/inspect-dlq.sh <env>`: it shows the shard, the sequence numbers, the reason and the
+  records themselves (while they are still in the stream, 24 hours). Fix the cause (usually a
+  malformed record or a missing table), then remove the messages with
+  `./scripts/inspect-dlq.sh <env> --delete`. The alarm returns to OK once the queue is empty.
+  A message with `"source":"test-alerts.sh"` comes from the alert test and is safe to delete.
+- **`demand-counter-errors`**: the function crashed on a batch. The event source mapping retries
+  it and splits it in halves; batches that still fail end in the dead-letter queue. Read the
+  `ERROR` lines in its logs ([commands](commands.md#follow-the-logs)). Often the cause is a
+  permission or a table that is missing after a partial deploy.
+- **`demand-counter-lag`**: counting is more than 2 minutes behind the stream, so prices react
+  to old demand. Usually a burst of traffic bigger than one shard or one function at a time can
+  take, or repeated errors (check the alarm above). It recovers by itself once the function
+  catches up; more shards (`ShardCount`) is the lasting fix.
+- **`pricing-errors`**: a pricing run could not price every product or could not publish a price
+  change. Prices of the affected products stay as they were until the next run a minute later.
+  Look for `Pricing run finished` with `errors` or `unpublished` above 0 in the pricing logs
+  ([commands](commands.md#follow-the-logs-1)).
+- **`api-health`**: the API is down or does not answer within 5 seconds. Read the `problem` field
+  of the last `API unhealthy` lines in the probe logs
+  ([commands](commands.md#check-the-api-health-now)), then the service on the instance through SSM
+  ([API on EC2](#api-on-ec2)). A deploy restarts the API for under a minute and does not fire it.
+- **`api-probe-errors`**: the probe Lambda itself failed, for example at start-up. Read its logs.
+  Until it runs again, API health and security are not checked.
+- **`security-probe-breach`**: treat it as an incident until proven otherwise. Run
+  `./scripts/probe-api.sh <env> security` to see which attempt got through and with what status.
+  Then check what changed: the last deploy (security configuration, `environments/<env>.yml`),
+  the API security group, the issuer parameter. If the API is really open, stop it until it is
+  fixed (`systemctl stop dynamic-pricing-api` through SSM, see [API on EC2](#api-on-ec2)), and
+  add the attempt to `AccessTokenAttacksIT` so the build catches it next time.
+
+### Confirm the subscription once
+
+After the first deploy with alarms, AWS sends an email
+"AWS Notification - Subscription Confirmation". Alarms arrive only after its link was clicked.
+The topic lives in the bootstrap stack, so destroying and redeploying `np` does not ask again.
+`deploy.sh` prints a warning while the subscription is still pending. Each alarm email has an
+unsubscribe link; clicking it stops all alarm emails until the next bootstrap change or a new
+subscription.
+
+### Test the whole path
+
+Dead-letter queue metric, alarm, topic, email:
+
+```bash
+./scripts/test-alerts.sh np
+```
+
+It puts one test message into the dead-letter queue, waits until the alarm fires (5 to 15
+minutes, SQS publishes queue metrics every few minutes), and removes the test message again.
+Real failed batches in the queue stay untouched.
+
+### Security of the alerts
+
+Only CloudWatch alarms of this account can publish to the topic from outside IAM
+(topic policy with `aws:SourceAccount`). The email address is passed in from your shell and
+stored only in the bootstrap stack parameters, never in the repository. The topic is not
+encrypted with KMS: CloudWatch needs a customer managed key for that (1 USD a month), and alarm
+messages carry names and numbers, no data.
+
 ## Destroy
 
 ```bash
@@ -381,5 +507,10 @@ The bootstrap stack stays between sessions. It costs close to nothing.
   free tier), nothing per user pool or app client. The generator, the demo UI and the IntelliJ
   client each keep their token for its hour; `check-auth.sh` fetches two. A session costs well
   under a cent.
+- Alarms: the first 10 CloudWatch alarms of an account are free, then 0.10 USD a month each;
+  `np` has 7. SNS email notifications: the first 1,000 a month are free. Custom metrics: the
+  first 10 are free; the probe publishes two (`ApiHealthy`, `SecurityProbeBreaches`). The probe
+  runs about 8,760 times a month, inside the Lambda and Scheduler free tiers; a Lambda in a VPC
+  has no extra charge.
 - The budget covers the whole account, not only this project, and only sends alerts.
   It never stops or deletes resources.

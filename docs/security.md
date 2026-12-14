@@ -195,10 +195,47 @@ Every 401 carries the fixed problem body and never echoes the token. `Production
 starts the API with the `pr` settings and checks that the OpenAPI document and Swagger UI are
 off and that the demo UI origin is refused by CORS. See ADR 0013.
 
+## Live security probe
+
+The tests above guard the code. The live probe guards the running environment: a deploy with
+the wrong settings, a changed security group or a missing issuer would pass the build and still
+open the API. Every 6 hours the `api-probe` Lambda tries to get into the API the way an outsider
+would, and any attempt that gets through raises the `security-probe-breach` alarm and an email.
+
+It runs inside the VPC and calls the API on its private address, so the API port stays closed to
+the internet. It holds **no credentials**: no client id, no secret, no token. Its forged tokens
+are signed with an RSA key made fresh for each run, so it can only try what an attacker without
+credentials can try:
+
+| Attempt | Blocked when |
+|---|---|
+| No token on `GET /products` and on `POST /events` | 401 |
+| Garbage instead of a token | 401 |
+| Token with `alg: none` and no signature | 401 |
+| Token with the real issuer and every scope, signed by the probe's own key | 401 |
+| Same, signed with HS256 and a guessable secret | 401 |
+| Expired token | 401 |
+| Token from a foreign issuer | 401 |
+| Forged token on `POST /events` | 401 |
+| Token in the query string | 401 |
+| Basic authentication | 401 |
+| `PUT` and `DELETE` on a product, `/actuator/env`, `/actuator/heapdump` | 401, 403, 404 or 405 |
+| CORS preflight from a foreign site | 401 or 403 and no `Access-Control-Allow-Origin` |
+| `pr` only: the OpenAPI document | 401, 403, 404 or 405 |
+
+An answer from behind access control (2xx, 3xx, or a 4xx that only a controller gives) counts as
+a breach. A server error or no answer is logged as a warning but not counted: the API health
+alarm covers an API that is down. Attacks that need real credentials, such as a valid token with
+the wrong scope or an ID token, stay in the build tests above. Run it by hand:
+`./scripts/probe-api.sh <env> security`.
+
 ## Other controls
 
 - **Network**: the API instance accepts only its port, and only from one allowed address
-  range set at deploy time. No SSH port: shell access goes through SSM Session Manager.
+  range set at deploy time and from the probe's security group. No SSH port: shell access goes
+  through SSM Session Manager.
+- **Monitoring**: CloudWatch alarms email on Lambda errors, failed batches, stream lag, an API
+  that is down and a breach found by the live probe.
 - **Instance metadata**: IMDSv2 is required, which blocks the classic SSRF path to instance
   credentials.
 - **IAM**: every component has its own role with least privilege. No long-lived access keys

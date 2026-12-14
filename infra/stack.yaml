@@ -71,6 +71,15 @@ Parameters:
     MinValue: 1
     MaxValue: 3650
     Description: How long event files stay in the data lake. Athena only looks at partitions inside this window.
+  AlertsTopicArn:
+    Type: String
+    Description: SNS topic from the bootstrap stack that emails the alarms. Shared by all environments.
+  ApiProbeCodeKey:
+    Type: String
+    Description: S3 key of the api-probe jar in the artifacts bucket. Named after the jar checksum, so new code means a new key.
+  ProbeSubnetId:
+    Type: AWS::EC2::Subnet::Id
+    Description: Subnet of the default VPC for the api-probe Lambda. Chosen by deploy.sh; any subnet of the API's VPC reaches the API.
 
 Conditions:
   ShouldProtectData: !Equals [!Ref ProtectData, "true"]
@@ -1258,6 +1267,309 @@ Resources:
       Value: !Sub https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}
       Description: !Sub Issuer of the access tokens accepted by the ${ProjectName} ${Environment} API.
 
+  # ---------------------------------------------------------------------------------------------
+  # API probe: a small Lambda that checks the running API from inside the VPC. It calls the API
+  # on its private address, so port 8080 stays closed to the internet (only ApiAllowedCidr may
+  # call it from outside). It holds no credentials: what it can try is what an outsider can try.
+  # Results become metrics through its log lines (Embedded Metric Format); the function has no
+  # internet access and needs none.
+  # ---------------------------------------------------------------------------------------------
+
+  # The probe may open connections to the API port and nowhere else. No inbound rules.
+  ApiProbeSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: !Sub Dynamic Pricing API probe (${Environment}) - outbound to the API port only
+      VpcId: !GetAtt ApiInstance.VpcId
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 8080
+          ToPort: 8080
+          DestinationSecurityGroupId: !GetAtt ApiSecurityGroup.GroupId
+          Description: API port
+
+  # Opens the API port to the probe, by security group instead of by address.
+  ApiIngressFromProbe:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !GetAtt ApiSecurityGroup.GroupId
+      IpProtocol: tcp
+      FromPort: 8080
+      ToPort: 8080
+      SourceSecurityGroupId: !GetAtt ApiProbeSecurityGroup.GroupId
+      Description: API probe Lambda
+
+  # Logs plus the network interfaces a Lambda in a VPC needs (AWS managed policy). Nothing else:
+  # no tables, no stream, no secrets.
+  ApiProbeRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole
+
+  ApiProbeLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${ProjectName}-${Environment}-api-probe
+      RetentionInDays: !Ref LogRetentionDays
+
+  # Java 21 on arm64 like the other functions, without SnapStart: it runs every few minutes, a
+  # cold start of a second or two does not matter, and no AWS SDK has to warm up. The timeout
+  # covers a security run against an API that hangs: 17 attempts of at most 3 + 3 seconds.
+  ApiProbeFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: ApiProbeLogGroup
+    Properties:
+      FunctionName: !Sub ${ProjectName}-${Environment}-api-probe
+      Description: !Sub Checks health and access control of the ${Environment} API from inside the VPC.
+      Runtime: java21
+      Architectures: [arm64]
+      Handler: com.severinu.dynamicpricing.probe.ApiProbeHandler::handleRequest
+      Code:
+        S3Bucket: !Ref ArtifactsBucketName
+        S3Key: !Ref ApiProbeCodeKey
+      Role: !GetAtt ApiProbeRole.Arn
+      MemorySize: 512
+      Timeout: 120
+      VpcConfig:
+        SubnetIds: [!Ref ProbeSubnetId]
+        SecurityGroupIds: [!GetAtt ApiProbeSecurityGroup.GroupId]
+      Environment:
+        Variables:
+          API_BASE_URL: !Sub http://${ApiInstance.PrivateIp}:8080
+          ENVIRONMENT: !Ref Environment
+          # Public by design (it is in every token); the forged tokens carry it so that only the
+          # signature check stands between them and the API.
+          ISSUER_URI: !Sub https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}
+
+  # A failed probe run is not retried: the next one comes a few minutes later.
+  ApiProbeInvokeConfig:
+    Type: AWS::Lambda::EventInvokeConfig
+    Properties:
+      FunctionName: !Ref ApiProbeFunction
+      Qualifier: $LATEST
+      MaximumRetryAttempts: 0
+      MaximumEventAgeInSeconds: 60
+
+  ApiProbeSchedulerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: scheduler.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: invoke-api-probe
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt ApiProbeFunction.Arn
+
+  # Health every 5 minutes: 8,640 invocations a month, inside the Lambda and Scheduler free tiers.
+  ApiHealthSchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: !Sub ${ProjectName}-${Environment}-api-health
+      Description: !Sub Checks the ${Environment} API health endpoint every 5 minutes.
+      ScheduleExpression: rate(5 minutes)
+      FlexibleTimeWindow:
+        Mode: "OFF"
+      State: ENABLED
+      Target:
+        Arn: !GetAtt ApiProbeFunction.Arn
+        RoleArn: !GetAtt ApiProbeSchedulerRole.Arn
+        Input: '{"check":"health"}'
+        RetryPolicy:
+          MaximumRetryAttempts: 0
+          MaximumEventAgeInSeconds: 60
+
+  # Security run every 6 hours: tries to get into the API without credentials (see
+  # lambdas/api-probe SecurityProbe). 120 invocations a month.
+  SecurityProbeSchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: !Sub ${ProjectName}-${Environment}-security-probe
+      Description: !Sub Tries to get into the ${Environment} API without credentials every 6 hours.
+      ScheduleExpression: rate(6 hours)
+      FlexibleTimeWindow:
+        Mode: "OFF"
+      State: ENABLED
+      Target:
+        Arn: !GetAtt ApiProbeFunction.Arn
+        RoleArn: !GetAtt ApiProbeSchedulerRole.Arn
+        Input: '{"check":"security"}'
+        RetryPolicy:
+          MaximumRetryAttempts: 0
+          MaximumEventAgeInSeconds: 60
+
+  # ---------------------------------------------------------------------------------------------
+  # Alarms: failures are noticed without looking. Every alarm emails the shared alerts topic of
+  # the bootstrap stack when it fires. No email on recovery: CloudWatch would also send one for
+  # every new alarm going from no data to OK, so each deploy of a fresh environment would fill the
+  # inbox. They only read metrics AWS
+  # publishes anyway. The first 10 alarms of an account are free, then 0.10 USD a month each.
+  # Missing data is not a failure: no traffic means no metrics.
+  # ---------------------------------------------------------------------------------------------
+
+  # Any crash of the demand-counter. Partial batch failures are not errors; records it gives up
+  # on show up in the dead-letter queue alarm below.
+  DemandCounterErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${ProjectName}-${Environment}-demand-counter-errors
+      AlarmDescription: !Sub The ${Environment} demand-counter Lambda failed. Check its logs; the event source mapping retries the batch.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref DemandCounterFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertsTopicArn]
+
+  # The pricing function runs every minute and has no retries, so a failed run is visible only
+  # here and in its logs.
+  PricingErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${ProjectName}-${Environment}-pricing-errors
+      AlarmDescription: !Sub A ${Environment} pricing run failed. Check the pricing Lambda logs.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref PricingFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertsTopicArn]
+
+  # A batch the demand-counter gave up on: those events were never counted.
+  # scripts/inspect-dlq.sh shows them; scripts/test-alerts.sh fires this alarm on purpose.
+  DeadLetterQueueAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${ProjectName}-${Environment}-demand-counter-dlq
+      AlarmDescription: !Sub The ${Environment} demand-counter dead-letter queue holds failed batches. Run scripts/inspect-dlq.sh ${Environment}.
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value: !GetAtt DemandCounterDeadLetterQueue.QueueName
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertsTopicArn]
+
+  # How far the demand-counter is behind the newest record of the stream. Normally about a
+  # second. Above 2 minutes for 3 of 5 minutes, the prices react to stale demand.
+  DemandCounterIteratorAgeAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${ProjectName}-${Environment}-demand-counter-lag
+      AlarmDescription: !Sub The ${Environment} demand-counter is more than 2 minutes behind the events stream.
+      Namespace: AWS/Lambda
+      MetricName: IteratorAge
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref DemandCounterFunction
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 5
+      DatapointsToAlarm: 3
+      Threshold: 120000
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertsTopicArn]
+
+  # The API did not answer UP to the probe twice in a row (about 10 minutes). A restart during a
+  # deploy takes under a minute and stays below the alarm. The probe always writes the metric, 0
+  # on a timeout too, so missing data means the probe did not run; the probe errors alarm covers
+  # that. Missing data keeps the alarm state instead of firing on every fresh environment.
+  ApiHealthAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${ProjectName}-${Environment}-api-health
+      AlarmDescription: !Sub The ${Environment} API is down or the probe cannot reach it. Check the api-probe logs, then the API service through SSM.
+      Namespace: RealtimeDynamicPricing
+      MetricName: ApiHealthy
+      Dimensions:
+        - Name: Environment
+          Value: !Ref Environment
+      Statistic: Minimum
+      Period: 300
+      EvaluationPeriods: 2
+      DatapointsToAlarm: 2
+      Threshold: 1
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: missing
+      AlarmActions: [!Ref AlertsTopicArn]
+
+  # The probe itself failed (bad request, start-up error). Without it, an API outage or a security
+  # regression goes unseen.
+  ApiProbeErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${ProjectName}-${Environment}-api-probe-errors
+      AlarmDescription: !Sub The ${Environment} api-probe Lambda failed, so API health is not being checked. Check its logs.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref ApiProbeFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertsTopicArn]
+
+  # An attempt of the security probe got past access control: a request without a valid token
+  # was answered from behind it, or a foreign site was allowed by CORS. Should never fire.
+  SecurityProbeBreachAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${ProjectName}-${Environment}-security-probe-breach
+      AlarmDescription: !Sub An attack attempt of the security probe got into the ${Environment} API. Find "Security probe attempt" lines with outcome BREACH in the api-probe logs.
+      Namespace: RealtimeDynamicPricing
+      MetricName: SecurityProbeBreaches
+      Dimensions:
+        - Name: Environment
+          Value: !Ref Environment
+      Statistic: Maximum
+      Period: 3600
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertsTopicArn]
+
 Outputs:
   Environment:
     Value: !Ref Environment
@@ -1289,6 +1601,8 @@ Outputs:
     Value: !Ref PricingFunction
   PricingVersion:
     Value: !GetAtt PricingVersion.Version
+  ApiProbeFunctionName:
+    Value: !Ref ApiProbeFunction
   PricingScheduleName:
     Value: !Ref PricingSchedule
   PricingMode:

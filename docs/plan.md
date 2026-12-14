@@ -17,7 +17,8 @@ Reference project: [kinesis-orders-pipeline](https://github.com/smicho01/kinesis
 - [Phase D: Pricing](#phase-d-pricing) (steps 11 to 13)
 - [Phase E: Shop integration and demo](#phase-e-shop-integration-and-demo) (steps 14 to 16)
 - [Phase F: Analytics](#phase-f-analytics) (steps 17 and 18)
-- [Phase G: Quality and story](#phase-g-quality-and-story) (steps 19 to 22)
+- [Phase G: Quality and story](#phase-g-quality-and-story) (steps 19 to 23)
+- [Phase H (v1.1): AI anomaly detection on AWS](#phase-h-v11-ai-anomaly-detection-on-aws) (steps 24 to 26)
 - [Later upgrades (optional)](#later-upgrades-optional)
 - [Costs and cleanup](#costs-and-cleanup)
 
@@ -27,7 +28,7 @@ Reference project: [kinesis-orders-pipeline](https://github.com/smicho01/kinesis
   the AWS resources it adds and how to verify it.
 - After each step: run the verification, paste the output, confirm, then update
   `README.md`, `docs/commands.md` and `docs/deployment.md`.
-- Deploy to `np` only. `pr` is created once at the end (step 22) to prove the protected flow.
+- Deploy to `np` only. `pr` is created once at the end (step 23) to prove the protected flow.
 - Run `./scripts/destroy.sh np` at the end of a working session if you will not continue
   for a few days (see [Costs and cleanup](#costs-and-cleanup)).
 
@@ -379,7 +380,7 @@ origin gets `403`.
 
 **14d. Product import in `pr`.** A product import script instead of the seed in `pr`, running as
 an `admin` app client with the `products.write` scope (the API key planned here first is replaced
-by the Cognito tokens of step 19). Done right before step 22, the first deploy of `pr`.
+by the Cognito tokens of step 19). Done right before step 23, the first deploy of `pr`.
 
 ### Step 15. Traffic generator
 
@@ -500,29 +501,181 @@ is off and the demo UI origin is refused.
 
 **Verify:** `./mvnw verify` passes locally with Docker running.
 
-### Step 21. Observability basics
+### Step 21. Observability, tracing and a live security probe
 
-**Goal:** failures are noticed without looking.
+**Goal:** failures and security regressions are noticed without looking, and one request can
+be followed from the API through the stream to the Lambdas. Everything stays inside free tiers.
 
-**Create:** CloudWatch alarms for Lambda errors, DLQ messages visible > 0, Kinesis
-`IteratorAgeMilliseconds`, API health; an SNS topic with your email. A small dashboard.
+Done in small sub-steps, each deployed and verified on `np` before the next:
 
-**Verify:** put a message in the DLQ by hand, the alarm fires and the email arrives.
+- **21a. Alerts and alarms.** SNS topic `realtime-dynamic-pricing-alerts` in the bootstrap stack
+  (email from `ALERT_EMAIL` or `BUDGET_ALERT_EMAIL`, confirmed once). Alarms for demand-counter
+  and pricing errors, dead-letter queue messages > 0 and demand-counter `IteratorAge`.
+  *Verify:* `scripts/test-alerts.sh np` puts a test message in the DLQ, the alarm fires, the
+  email arrives. Done.
+- **21b. API health.** Lambda `api-probe` (new module `lambdas/api-probe`) inside the default VPC
+  calls the API health endpoint every 5 minutes over the private network (the API port stays
+  closed to the internet) and publishes `ApiHealthy` in Embedded Metric Format; alarms when the
+  API is down and when the probe fails. Runbook for every alarm in `docs/deployment.md`.
+  *Verify:* invoke the probe, stop the API through SSM, the alarm fires, start it again.
+- **21c. Live security probe.** The same Lambda, a few times a day, tries what an outsider
+  without credentials could: no token, garbage token, `alg: none`, forged signature, foreign
+  issuer, expired self-made token, token in the query string, methods and paths outside the
+  allow list. Any attempt that gets through raises a metric, an alarm and an email. Attacks that
+  need real credentials (wrong scope, ID token) stay in the build tests of step 20.
+- **21d. Dashboard.** One CloudWatch dashboard: traffic, demand-counter lag, pricing runs and
+  errors, alarms.
+- **21e. Tracing in the Lambdas.** AWS X-Ray active tracing on demand-counter and pricing.
+- **21f. Tracing in the API.** OpenTelemetry in the API exporting to X-Ray, trace context carried
+  in each Kinesis record, so API -> Kinesis -> Lambda shows as one linked trace.
+- **21g. Docs.** ADR, `docs/security.md`, architecture diagram.
 
-### Step 22. README, ADRs, `pr` environment, tag v1.0
+### Step 22. Demand-inflation protection
+
+**Goal:** a bot or a script cannot push a price up with fake views or carts.
+
+**Why:** every view adds to the demand score, so a loop sending views for one product drives
+its price to the ceiling within an hour. The guardrails of step 11 limit how far (130 %) and
+how fast (5 % per change, 10 minute cooldown) a price moves, not whether the demand is real.
+
+**Create:**
+- **Count once per session.** A `view` or `cart` counts at most once per `sessionId`, product and
+  15-minute window. Same mechanism as the `eventId` dedup of step 9: the demand-counter
+  transaction gets one more conditional put, of `session#<sessionId>#<productId>#<window>` in
+  `processed-events` (TTL 30 minutes). If the marker exists, the transaction is cancelled, the
+  `CancellationReasons` show which condition failed, and the event is logged as
+  `repeat_session_signal` and skipped, not retried. `sessionId` is already in every stream record
+  (`ShopperEventRecord` in the counter only needs the field). An `order` always counts: each one
+  is a purchase and is already deduplicated by `eventId`.
+- **Orders weigh most.** The score already weighs an order 10 times a view and a cart 3 times
+  (`DemandCounts`). Keep it, and state it in the ADR as the main defence: views are cheap to
+  fake, orders cost the attacker money.
+- **Anomaly guard in the pricing engine.** In `pricing-core`: when the score is far above the
+  baseline (for example 5 times) and the window has no orders, or a conversion far below normal,
+  the decision is `HELD_ANOMALY`: no price rise, decreases still allowed, and the reason is in
+  the `PricingDecision`. Thresholds in `PricingRules`, parameterised tests, coverage stays 100 %.
+  A bot can rotate session ids, which is why this guard exists next to the session dedup.
+- **Metric and alarms.** The pricing job already reads every product each minute, so it
+  publishes in Embedded Metric Format `MaxEventsPerProductPerMinute` and `DemandAnomaliesHeld`,
+  with no product dimension (one custom metric per product would cost about 0.30 USD each per
+  month); the product id goes into the log line. Two alarms to the existing alerts topic, with
+  a runbook entry in `docs/deployment.md`. Keep the total number of alarms within the free 10.
+- **Traffic generator bot mode.** `--bot-product <id>` with `--bot-rate` and
+  `--bot-rotate-sessions`: views only, no carts or orders.
+- An ADR for the choices (dedup by session, guard in the engine, no product dimension).
+
+Rate limiting per client (a Spring filter keyed by the token's client id, free, or an AWS WAF
+rate-based rule, about 5 to 6 USD per month) stays in the security backlog of step 23.
+
+**Split:** 22a count once per session, 22b anomaly guard with metric and alarms, 22c bot mode
+in the traffic generator and docs.
+
+**Verify:**
+- Bot mode with one session: the views count once per window, the price does not move.
+- Bot mode with rotating sessions: the guard holds the price, `HELD_ANOMALY` is in the logs,
+  the alarm email arrives.
+- A normal `--hot-product` run with carts and orders still raises the price.
+
+### Step 23. README, ADRs, `pr` environment, tag v1.0
 
 **Goal:** a portfolio-ready repository.
 
 **Create:** final README (story, diagram, how to run, trade-offs, what production would need),
 complete ADRs, deploy `pr` once to show the protected flow, then destroy it. Tag `v1.0`.
 
+**Security backlog before `pr`:** TLS in front of the API, and rate limiting per client (a
+Spring filter keyed by the token's client id, free, or an AWS WAF rate-based rule, about 5 to
+6 USD per month).
+
 **Verify:** a fresh clone, following only `docs/deployment.md`, gets to a working `np`.
+
+---
+
+## Phase H (v1.1): AI anomaly detection on AWS
+
+**Goal:** learn the AWS machine learning services on a real problem: telling bought demand from
+fake demand. Starts after the `v1.0` tag; v1.0 works without any of it. The rule stays the same
+as for v1: secure and cheap. No always-on ML endpoint, every job runs on demand or on a
+schedule that is off by default, and machine learning only advises: the guardrails and the
+anomaly guard of step 22 still decide the price.
+
+Amazon Lookout for Metrics, the managed service built for this, reached end of support in
+October 2025, so this phase builds the same idea from parts that are still supported.
+
+### Step 24. CloudWatch Anomaly Detection on demand metrics
+
+**Goal:** an alarm that learns the normal daily shape of demand instead of a fixed threshold.
+
+**Create:** anomaly detection alarms (band of 2 standard deviations) on
+`MaxEventsPerProductPerMinute` and total events per minute from step 22. The model needs history,
+and `np` does not run for weeks, so `scripts/backfill-demand-metrics.sh` writes 14 days of
+synthetic per-minute values with a daily pattern (`PutMetricData` accepts timestamps up to two
+weeks old; about 20 calls). Compare in the docs when the band fires and the static alarm of
+step 22 does not, and the other way round.
+
+**Cost:** an anomaly detection alarm is billed like three standard alarms (about 0.30 USD per
+month), so check the alarm count against the free 10 and remove the static alarm it replaces.
+
+**Verify:** after the backfill the band shows in the console; a bot run outside the band fires
+the alarm and the email arrives.
+
+### Step 25. SageMaker Random Cut Forest on the data lake
+
+**Goal:** an unsupervised model scores each product-minute for how unusual its traffic looks.
+
+**Create:**
+- An Athena query (saved like the ones in step 18) building one row per product per minute:
+  views, carts, orders, distinct sessions, views per session, conversion. `UNLOAD` to CSV in
+  the artifacts bucket under `ml/training/`.
+- Training job with the SageMaker built-in Random Cut Forest algorithm on a small instance,
+  a few minutes, started by `scripts/train-anomaly-model.sh`. Training data from normal
+  traffic generator runs plus a few bot runs, to see the scores separate.
+- Scoring with **batch transform, not a real-time endpoint**: a real-time endpoint on the
+  smallest general instance costs roughly 80 USD or more per month because it runs 24/7. An
+  EventBridge Scheduler schedule (disabled by default, switched on by a script for a demo)
+  starts a batch transform over the last window; the results land in S3.
+- A small Lambda on the S3 result writes the latest score per product to DynamoDB (TTL). The
+  pricing Lambda reads it and holds a price rise when the score is above the threshold
+  (mean + 3 standard deviations of the training scores). Scores older than two runs are ignored,
+  so a stopped pipeline never freezes prices.
+- Security: a SageMaker execution role limited to the `ml/` prefixes, no endpoint and nothing
+  public, the model artifact in the encrypted artifacts bucket.
+- Stretch: compare with the open-source Random Cut Forest Java library from AWS running inside
+  the pricing Lambda (streaming scores every minute, no SageMaker cost).
+
+**Cost:** each training and batch transform run is billed per instance second, cents per run.
+Check the SageMaker pricing page for the instance in `eu-west-2` before the first run.
+
+**Verify:** a bot run gets a score above the threshold within one scoring run and the pricing
+log shows the rise held because of the score; a normal run stays below.
+
+### Step 26. Bedrock explains the anomaly in the alert email
+
+**Goal:** the alert email says in plain language what looks wrong, not only that an alarm fired.
+
+**Create:** an EventBridge rule on the alarm state changes of steps 22 and 24 starts a Lambda
+that collects the context (last 30 minutes of counts, distinct sessions, orders, the Random
+Cut Forest score, recent pricing decisions) and asks a small, cheap model through the Bedrock
+Converse API for a short explanation and the likely cause. The Lambda publishes it to the
+existing alerts topic.
+- Security: the prompt holds only aggregate numbers and product ids, never tokens, ids of
+  sessions or anything personal; the IAM policy allows `bedrock:InvokeModel` on that one model
+  only; the model has no tools and changes nothing, it only writes text; output length capped.
+- Cost: at most one explanation per product per hour, so an alert storm cannot run up the
+  bill; a few thousand tokens per alert is a fraction of a cent.
+- Model access is enabled once in the Bedrock console; check which models `eu-west-2` offers
+  (or a cross-region inference profile) when building.
+
+**Verify:** a bot run fires the alarm and the email explains it, naming the product, the views
+without orders and the held price.
+
+Tag `v1.1` when steps 24 to 26 are done.
 
 ---
 
 ## Later upgrades (optional)
 
-Not part of v1. v1 stays on Glue + Hive partitions + JSON.
+Not part of v1 or v1.1. v1 stays on Glue + Hive partitions + JSON.
 
 | Upgrade | What it changes | Why later |
 |---|---|---|
@@ -543,6 +696,9 @@ Rough figures for `eu-west-2`, check the pricing pages before relying on them:
 - EC2 `t3.small`: roughly 15 to 20 USD per month if left running.
 - DynamoDB on-demand, Lambda, Firehose, S3, Athena: cents at demo traffic.
 - A scheduled Lambda every minute: about 43,000 invocations per month, inside the free tier.
+- v1.1: SageMaker training and batch transform are billed per instance second while a job runs
+  (cents per run, nothing when idle); a real-time endpoint is avoided because it bills 24/7.
+  Bedrock is billed per token, a fraction of a cent per alert email.
 
 `./scripts/destroy.sh np` removes everything except the bootstrap bucket. Destroy at the end of
 a session, redeploy (about 5 minutes) when you continue.

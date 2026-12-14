@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: "2010-09-09"
-Description: Realtime Dynamic Pricing bootstrap - shared artifacts bucket and a monthly cost alert. Shared by all environments.
+Description: Realtime Dynamic Pricing bootstrap - shared artifacts bucket, a monthly cost alert and the alerts topic. Shared by all environments.
 
 Parameters:
   BudgetAlertEmail:
@@ -12,6 +12,11 @@ Parameters:
     Default: 20
     MinValue: 1
     Description: Monthly cost limit in USD for the whole account. Alerts fire at 80 % actual and 100 % forecast.
+  AlertEmail:
+    Type: String
+    AllowedPattern: "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"
+    ConstraintDescription: A valid email address.
+    Description: Receives the CloudWatch alarms of every environment. Passed by deploy.sh from ALERT_EMAIL (or BUDGET_ALERT_EMAIL), never stored in the repository.
 
 Resources:
 
@@ -66,8 +71,50 @@ Resources:
             - SubscriptionType: EMAIL
               Address: !Ref BudgetAlertEmail
 
+  # One topic for the alarms of every environment; the alarm name in each email says which
+  # environment it is. It lives here and not in the environment stack because an email
+  # subscription has to be confirmed by clicking a link: here it is confirmed once, while an
+  # environment stack is destroyed and recreated every working session.
+  # No KMS encryption: CloudWatch can publish to an encrypted topic only with a customer
+  # managed key (1 USD a month), and alarm messages hold names and numbers, no data or secrets.
+  AlertsTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: realtime-dynamic-pricing-alerts
+      DisplayName: Dynamic pricing alerts
+
+  # Replaces the default topic policy, which lets every principal of the account publish.
+  # From outside IAM only CloudWatch alarms of this account may publish (confused deputy
+  # protection); managing the topic stays with IAM users and roles of the account.
+  AlertsTopicPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Properties:
+      Topics: [!Ref AlertsTopic]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: CloudWatchAlarmsOfThisAccount
+            Effect: Allow
+            Principal:
+              Service: cloudwatch.amazonaws.com
+            Action: sns:Publish
+            Resource: !Ref AlertsTopic
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+
+  # AWS sends a confirmation email first; alarms arrive only after the link in it is clicked.
+  AlertsEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref AlertsTopic
+      Protocol: email
+      Endpoint: !Ref AlertEmail
+
 Outputs:
   ArtifactsBucketName:
     Value: !Ref ArtifactsBucket
   BudgetName:
     Value: realtime-dynamic-pricing-monthly
+  AlertsTopicArn:
+    Value: !Ref AlertsTopic
