@@ -506,29 +506,38 @@ is off and the demo UI origin is refused.
 **Goal:** failures and security regressions are noticed without looking, and one request can
 be followed from the API through the stream to the Lambdas. Everything stays inside free tiers.
 
-Done in small sub-steps, each deployed and verified on `np` before the next:
+Done in small sub-steps, each deployed and verified on `np` before the next. Decisions in
+ADR 0014. **Done.**
 
 - **21a. Alerts and alarms.** SNS topic `realtime-dynamic-pricing-alerts` in the bootstrap stack
   (email from `ALERT_EMAIL` or `BUDGET_ALERT_EMAIL`, confirmed once). Alarms for demand-counter
   and pricing errors, dead-letter queue messages > 0 and demand-counter `IteratorAge`.
-  *Verify:* `scripts/test-alerts.sh np` puts a test message in the DLQ, the alarm fires, the
-  email arrives. Done.
-- **21b. API health.** Lambda `api-probe` (new module `lambdas/api-probe`) inside the default VPC
+  *Verified:* `scripts/test-alerts.sh np` put a test message in the DLQ, the alarm fired after
+  2.5 minutes and the email arrived.
+- **21b. API health.** Lambda `api-probe` (module `lambdas/api-probe`) inside the default VPC
   calls the API health endpoint every 5 minutes over the private network (the API port stays
   closed to the internet) and publishes `ApiHealthy` in Embedded Metric Format; alarms when the
   API is down and when the probe fails. Runbook for every alarm in `docs/deployment.md`.
-  *Verify:* invoke the probe, stop the API through SSM, the alarm fires, start it again.
-- **21c. Live security probe.** The same Lambda, a few times a day, tries what an outsider
-  without credentials could: no token, garbage token, `alg: none`, forged signature, foreign
-  issuer, expired self-made token, token in the query string, methods and paths outside the
-  allow list. Any attempt that gets through raises a metric, an alarm and an email. Attacks that
-  need real credentials (wrong scope, ID token) stay in the build tests of step 20.
+  *Verified:* API stopped through SSM, the alarm fired after 7 minutes, API started again.
+- **21c. Live security probe.** The same Lambda, every 6 hours, tries what an outsider without
+  credentials could: no token, garbage token, `alg: none`, forged signature, foreign issuer,
+  expired self-made token, token in the query string, methods and paths outside the allow list,
+  a foreign origin. Any attempt that gets through raises a metric, an alarm and an email. Attacks
+  that need real credentials (wrong scope, ID token) stay in the build tests of step 20.
+  *Verified:* `scripts/probe-api.sh np security`, all 16 attempts blocked.
 - **21d. Dashboard.** One CloudWatch dashboard: traffic, demand-counter lag, pricing runs and
-  errors, alarms.
-- **21e. Tracing in the Lambdas.** AWS X-Ray active tracing on demand-counter and pricing.
-- **21f. Tracing in the API.** OpenTelemetry in the API exporting to X-Ray, trace context carried
-  in each Kinesis record, so API -> Kinesis -> Lambda shows as one linked trace.
-- **21g. Docs.** ADR, `docs/security.md`, architecture diagram.
+  errors, API health, probe breaches, alarms. *Verified* on np.
+- **21e. Tracing in the Lambdas.** OpenTelemetry SDK in demand-counter and pricing, Lambda active
+  tracing, spans over UDP to X-Ray, a span per AWS SDK call. *Verified:* Trace Map shows both
+  functions with DynamoDB and Kinesis.
+- **21f. Tracing in the API.** Spring Boot OpenTelemetry starter, spans over OTLP to the
+  CloudWatch agent on the instance; 20 % of requests in np, 5 % in pr; trace headers of callers
+  ignored. *Verified:* Trace Map shows `np-api` with Kinesis behind it.
+- **21g. One trace across the stream.** The W3C `traceparent` of a traced request travels in each
+  Kinesis record, the demand-counter continues that trace. *Verified:* Trace Map shows
+  `np-api -> demand-counter`. A Trace Map snapshot with descriptions (after 21f) is in
+  `docs/tracing/tracing_001/`.
+- **21h. Docs.** ADR 0014, `docs/security.md`, architecture diagram (monitoring row, Cognito).
 
 ### Step 22. Demand-inflation protection
 

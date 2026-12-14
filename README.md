@@ -139,6 +139,7 @@ Details in [docs/deployment.md](docs/deployment.md).
 - [docs/adr/](docs/adr/): architecture decision records
 - [docs/integration.md](docs/integration.md): how a real shop plugs in (events, prices, price_changed)
 - [docs/security.md](docs/security.md): how the API is secured (Cognito JWT, scopes, secrets), other controls, known gaps
+- [docs/tracing/](docs/tracing/): X-Ray Trace Map snapshots, each element explained (EN, PL)
 
 ## Origins
 

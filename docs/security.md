@@ -227,7 +227,7 @@ An answer from behind access control (2xx, 3xx, or a 4xx that only a controller 
 a breach. A server error or no answer is logged as a warning but not counted: the API health
 alarm covers an API that is down. Attacks that need real credentials, such as a valid token with
 the wrong scope or an ID token, stay in the build tests above. Run it by hand:
-`./scripts/probe-api.sh <env> security`.
+`./scripts/probe-api.sh <env> security`. Design and costs: ADR 0014.
 
 ## Other controls
 
@@ -238,8 +238,10 @@ the wrong scope or an ID token, stay in the build tests above. Run it by hand:
   that is down and a breach found by the live probe.
 - **Tracing**: the API ignores trace headers sent by callers (`traceparent`, B3, `baggage`,
   `X-Amzn-Trace-Id`), so nobody outside can force every request into X-Ray or choose trace ids.
-  Spans carry the route template, status and AWS call names, never tokens or request bodies.
-  The CloudWatch agent that forwards them listens on localhost only.
+  Spans carry the route template, status and AWS call names, never tokens, query strings or
+  request bodies (a test checks this). The CloudWatch agent that forwards them listens on
+  localhost only. Stream records of traced requests carry a `traceparent`: a trace id, not a
+  secret, and only the API can write to the stream. See ADR 0014.
 - **Instance metadata**: IMDSv2 is required, which blocks the classic SSRF path to instance
   credentials.
 - **IAM**: every component has its own role with least privilege. No long-lived access keys
