@@ -25,6 +25,11 @@ public record DemandCounts(long views, long carts, long orders) {
     }
 
     public long score() {
-        return VIEW_WEIGHT * views + CART_WEIGHT * carts + ORDER_WEIGHT * orders;
+        return VIEW_WEIGHT * views + CART_WEIGHT * carts + orderScore();
+    }
+
+    /** The part of the score that comes from orders, the one signal that costs money to fake. */
+    public long orderScore() {
+        return ORDER_WEIGHT * orders;
     }
 }

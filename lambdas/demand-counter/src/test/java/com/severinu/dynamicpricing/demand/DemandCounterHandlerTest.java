@@ -6,6 +6,8 @@ import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.trace.SpanKind;
 import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import software.amazon.awssdk.services.dynamodb.model.CancellationReason;
@@ -92,8 +94,9 @@ class DemandCounterHandlerTest {
 
         assertThat(response.getBatchItemFailures()).isNullOrEmpty();
         var transaction = capturedTransactions(1)[0].transactItems();
+        assertThat(transaction).hasSize(3);
         var put = transaction.get(0).put();
-        var update = transaction.get(1).update();
+        var update = transaction.get(2).update();
 
         assertThat(put.tableName()).isEqualTo("processed-events");
         assertThat(put.conditionExpression()).isEqualTo("attribute_not_exists(eventId)");
@@ -106,6 +109,123 @@ class DemandCounterHandlerTest {
         assertThat(update.expressionAttributeNames()).containsEntry("#counter", "carts");
         assertThat(update.expressionAttributeValues().get(":expiresAt").n())
                 .isEqualTo(Long.toString(Instant.parse("2026-12-09T19:29:00Z").getEpochSecond()));
+    }
+
+    @Test
+    void aViewOrCartAlsoPutsASessionMarkerForItsWindow() {
+        given(dynamoDb.transactWriteItems(any(TransactWriteItemsRequest.class)))
+                .willReturn(TransactWriteItemsResponse.builder().build());
+
+        handler.handleRequest(batch(record("1", event("view", "p-007", "2026-12-09T17:29:41.5Z"))), null);
+
+        var marker = capturedTransactions(1)[0].transactItems().get(1).put();
+        assertThat(marker.tableName()).isEqualTo("processed-events");
+        assertThat(marker.conditionExpression()).isEqualTo("attribute_not_exists(eventId)");
+        assertThat(marker.item().get("eventId").s()).isEqualTo("session#s-1#p-007#views#2026-12-09T17:15");
+        assertThat(marker.item().get("productId").s()).isEqualTo("p-007");
+        assertThat(marker.item().get("expiresAt").n())
+                .isEqualTo(Long.toString(Instant.parse("2026-12-09T17:45:00Z").getEpochSecond()));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "2026-12-09T17:00:00Z, 2026-12-09T17:00",
+            "2026-12-09T17:14:59.999Z, 2026-12-09T17:00",
+            "2026-12-09T17:15:00Z, 2026-12-09T17:15",
+            "2026-12-09T23:59:59Z, 2026-12-09T23:45"})
+    void sessionWindowsStartEveryQuarterHour(String receivedAt, String window) {
+        given(dynamoDb.transactWriteItems(any(TransactWriteItemsRequest.class)))
+                .willReturn(TransactWriteItemsResponse.builder().build());
+
+        handler.handleRequest(batch(record("1", event("cart", "p-001", receivedAt))), null);
+
+        assertThat(capturedTransactions(1)[0].transactItems().get(1).put().item().get("eventId").s())
+                .isEqualTo("session#s-1#p-001#carts#" + window);
+    }
+
+    @Test
+    void anOrderAlwaysCountsSoItHasNoSessionMarker() {
+        given(dynamoDb.transactWriteItems(any(TransactWriteItemsRequest.class)))
+                .willReturn(TransactWriteItemsResponse.builder().build());
+
+        handler.handleRequest(batch(record("1", event("order", "p-001", "2026-12-09T17:29:00Z"))), null);
+
+        var transaction = capturedTransactions(1)[0].transactItems();
+        assertThat(transaction).hasSize(2);
+        assertThat(transaction.get(0).put().item().get("eventId").s()).doesNotStartWith("session#");
+        assertThat(transaction.get(1).update().expressionAttributeNames()).containsEntry("#counter", "orders");
+    }
+
+    @Test
+    void aRepeatSessionSignalIsSkippedAndCountedInTheBatchSpan() {
+        given(dynamoDb.transactWriteItems(any(TransactWriteItemsRequest.class)))
+                .willReturn(TransactWriteItemsResponse.builder().build())
+                .willThrow(TransactionCanceledException.builder()
+                        .cancellationReasons(
+                                CancellationReason.builder().code("None").build(),
+                                CancellationReason.builder().code("ConditionalCheckFailed").build(),
+                                CancellationReason.builder().code("None").build())
+                        .build());
+        InMemorySpanExporter spans = InMemorySpanExporter.create();
+        DemandCounterHandler traced = new DemandCounterHandler(
+                new DemandCounter(dynamoDb, "demand", "processed-events", Clock.fixed(NOW, ZoneOffset.UTC)),
+                Tracing.exportingTo(spans, "np-demand-counter"));
+
+        StreamsEventResponse response = traced.handleRequest(batch(
+                record("1", event("view", "p-001", "2026-12-09T17:29:00Z")),
+                record("2", event("view", "p-001", "2026-12-09T17:29:30Z"))), null);
+
+        assertThat(response.getBatchItemFailures()).isNullOrEmpty();
+        var attributes = spans.getFinishedSpanItems().getFirst().getAttributes();
+        assertThat(attributes.get(AttributeKey.longKey("batch.counted"))).isEqualTo(1);
+        assertThat(attributes.get(AttributeKey.longKey("batch.repeat_session_signals"))).isEqualTo(1);
+        assertThat(attributes.get(AttributeKey.longKey("batch.failed"))).isZero();
+    }
+
+    @Test
+    void aCancellationForAnotherReasonFailsTheBatchFromThatRecord() {
+        given(dynamoDb.transactWriteItems(any(TransactWriteItemsRequest.class)))
+                .willThrow(TransactionCanceledException.builder()
+                        .cancellationReasons(
+                                CancellationReason.builder().code("None").build(),
+                                CancellationReason.builder().code("TransactionConflict").build(),
+                                CancellationReason.builder().code("None").build())
+                        .build());
+
+        StreamsEventResponse response = handler.handleRequest(
+                batch(record("7", event("view", "p-001", "2026-12-09T17:29:00Z"))), null);
+
+        assertThat(response.getBatchItemFailures())
+                .singleElement()
+                .satisfies(failure -> assertThat(failure.getItemIdentifier()).isEqualTo("7"));
+    }
+
+    @Test
+    void anOrderWhoseOnlyOtherConditionFailsIsNotTakenForARepeat() {
+        given(dynamoDb.transactWriteItems(any(TransactWriteItemsRequest.class)))
+                .willThrow(TransactionCanceledException.builder()
+                        .cancellationReasons(
+                                CancellationReason.builder().code("None").build(),
+                                CancellationReason.builder().code("ConditionalCheckFailed").build())
+                        .build());
+
+        StreamsEventResponse response = handler.handleRequest(
+                batch(record("3", event("order", "p-001", "2026-12-09T17:29:00Z"))), null);
+
+        assertThat(response.getBatchItemFailures())
+                .singleElement()
+                .satisfies(failure -> assertThat(failure.getItemIdentifier()).isEqualTo("3"));
+    }
+
+    @Test
+    void anEventWithoutASessionIsSkippedAsInvalid() {
+        StreamsEventResponse response = handler.handleRequest(batch(record("1", """
+                {"schemaVersion":1,"eventId":"%s","type":"view","productId":"p-001",\
+                "occurredAt":"2026-12-09T17:28:59Z","receivedAt":"2026-12-09T17:29:00Z"}
+                """.formatted(UUID.randomUUID()))), null);
+
+        assertThat(response.getBatchItemFailures()).isNullOrEmpty();
+        verify(dynamoDb, never()).transactWriteItems(any(TransactWriteItemsRequest.class));
     }
 
     @Test
@@ -137,7 +257,7 @@ class DemandCounterHandlerTest {
 
         assertThat(response.getBatchItemFailures()).isNullOrEmpty();
         var transactions = capturedTransactions(1);
-        assertThat(transactions[0].transactItems().get(1).update().expressionAttributeNames())
+        assertThat(transactions[0].transactItems().getLast().update().expressionAttributeNames())
                 .containsEntry("#counter", "orders");
     }
 
@@ -154,7 +274,7 @@ class DemandCounterHandlerTest {
                 record("2", event("view", "p-001", "2026-12-09T17:29:00Z"))), null);
 
         assertThat(response.getBatchItemFailures()).isNullOrEmpty();
-        assertThat(capturedTransactions(1)[0].transactItems().get(1).update().expressionAttributeNames())
+        assertThat(capturedTransactions(1)[0].transactItems().getLast().update().expressionAttributeNames())
                 .containsEntry("#counter", "views");
     }
 

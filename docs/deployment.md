@@ -203,6 +203,14 @@ minute in the `demand` table. The pricing function reads the last 15 minutes fro
   the same event again. Each event is counted in one DynamoDB transaction: a conditional put of
   its `eventId` into `processed-events` plus an `ADD 1` on the counter. A second delivery fails
   the condition and changes nothing.
+- **Once per session**: a `view` or `cart` counts at most once per session, product, type and
+  15-minute window (windows start at :00, :15, :30 and :45). The same transaction puts a
+  session marker `session#<sessionId>#<productId>#<type>#<window start>` into
+  `processed-events`, also conditionally. If the marker exists, the transaction is cancelled
+  and the event is skipped, not retried; the cancellation reasons tell a repeat from a
+  duplicate. The batch summary shows these as `repeatSessionSignals`. An `order` always counts.
+  Markers expire 30 minutes after their window starts; the window is part of the key, so the
+  rule does not depend on when TTL deletes them. Events without a `sessionId` are invalid.
 - **Bad records** (invalid JSON, unknown type, missing fields) are logged as `Skipping invalid
   record` and skipped. Retrying them would never succeed and would block the shard.
 - **`price_changed` events** from the pricing function share the stream. They are ignored
@@ -245,6 +253,14 @@ change per 10 minutes, always between 90 % and 130 % of the base price.
   check and does not increment `version`: it is a reading that every run overwrites, and it must
   not make a stock update conflict. When the price changes, the score goes into the same write
   as the price.
+- **Anomaly guard**: when demand is at least twice the baseline and less than 5 % of the score
+  comes from orders, a rise is held (`HELD_ANOMALY`): the price stays, a decrease still goes
+  ahead, and the run logs `Price rise held, demand not backed by orders` with the product id and
+  its views, carts and orders. The demand score is still stored, so trending still shows the
+  product. Normal shoppers bring 10 to 15 % of the score from orders. Below twice the baseline
+  the target is at most 10 % above the base price, within normal ups and downs; the guard has to
+  start well before 4 times, where the target already reaches the ceiling. Thresholds are in
+  `PricingRules` (`anomalyDemandRatio`, `minOrderShare`) and the same in both pricing modes.
 - **Rules from the environment**: `PRICING_COOLDOWN_MINUTES` and `PRICING_MAX_STEP_PERCENT`,
   set by the stack from `PricingMode` (see [Pricing mode](#pricing-mode)). Out-of-range values
   (cooldown above 60 minutes, step outside 1-30 %) stop the function at start-up instead of
@@ -271,8 +287,9 @@ change per 10 minutes, always between 90 % and 130 % of the base price.
   and on asynchronous invocation): a retry would use stale demand, and the next run starts within
   a minute.
 - **Versions and SnapStart**: same as the demand counter. The schedule invokes the alias `live`.
-- **Logs**: `/aws/lambda/realtime-dynamic-pricing-<env>-pricing`. One `Price changed` line per change
-  and one `Pricing run finished` line per run. Queries are in the
+- **Logs**: `/aws/lambda/realtime-dynamic-pricing-<env>-pricing`. One `Price changed` line per change,
+  one `Price rise held` warning per held rise and one `Pricing run finished` line per run
+  (with `heldAnomalies`). Queries are in the
   [commands reference](commands.md#pricing-lambda).
 
 ## Data lake
@@ -470,7 +487,7 @@ by default. Open it from the CloudWatch console (Dashboards), or print the link 
 |---|---|
 | Alarms | the state of every alarm of the environment |
 | Events into the stream | records per minute arriving in Kinesis |
-| Shopper events counted | counted events, skipped duplicates and skipped invalid records per 5 minutes (Logs Insights); `price_changed` events in the stream are not counted |
+| Shopper events counted | counted events, skipped duplicates, repeat session signals (views and carts already counted for that session) and skipped invalid records per 5 minutes (Logs Insights); `price_changed` events in the stream are not counted |
 | Demand-counter lag | how far behind the stream counting is, with the alarm threshold |
 | Price changes | raised and lowered prices per 5 minutes (Logs Insights) |
 | Lambda errors | errors of demand-counter, pricing and api-probe |

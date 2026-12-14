@@ -94,7 +94,9 @@ them at the right moment matters more than sending many.
 - `eventId`: a random UUID created once per event. When a request fails and you send the event
   again, keep the same id: duplicates are counted once.
 - `sessionId`: an anonymous browsing session id, at most 64 characters. Never a customer id,
-  email address or anything else that identifies a person.
+  email address or anything else that identifies a person. Keep it for the whole visit: a
+  `view` or `cart` counts once per session, product and 15 minutes, so repeats from one visit
+  do not count as more demand. Orders always count.
 - `occurredAt`: when it happened, by your clock, ISO 8601 (for example `2026-12-12T18:53:05Z`).
 - `productId`: your product id. Ids are not checked on the way in: events for unknown products
   are ignored later, so a typo does not fail the request but does not count either.
@@ -193,5 +195,6 @@ tell which fields it may expect.
 5. Show `currentPrice`, cache it for at most 60 seconds, read it again at checkout.
 6. Generate a client from `docs/api/openapi.yaml` if you like (for example with
    `openapi-generator`), and ignore unknown fields when parsing.
-7. Watch the price react: send a burst of views for one product in `np` and read it again a
-   minute later (`./scripts/send-events.sh np p-005 200`).
+7. Watch the price react: send a burst of orders for one product in `np` and read it again a
+   minute later (`./scripts/send-events.sh np p-005 20 order`). Views alone do not raise a
+   price: from twice the normal demand, a rise needs orders behind it.

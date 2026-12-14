@@ -22,7 +22,7 @@ class PricingHandlerTest {
 
     @Test
     void returnsTheRunSummary() {
-        given(job.run()).willReturn(new PricingRunSummary(30, 2, 1, 25, 1, 1, 0, 0, 0, 4, 180));
+        given(job.run()).willReturn(new PricingRunSummary(30, 2, 1, 25, 1, 1, 0, 0, 0, 0, 4, 180));
 
         handler.handleRequest(emptyInput(), output, null);
 
@@ -32,7 +32,7 @@ class PricingHandlerTest {
 
     @Test
     void failsTheInvocationWhenTheRunIsIncomplete() {
-        given(job.run()).willReturn(new PricingRunSummary(30, 2, 0, 25, 0, 0, 0, 1, 2, 2, 180));
+        given(job.run()).willReturn(new PricingRunSummary(30, 2, 0, 25, 0, 0, 0, 0, 1, 2, 2, 180));
 
         assertThatThrownBy(() -> handler.handleRequest(emptyInput(), output, null))
                 .isInstanceOf(PricingRunFailedException.class)
@@ -42,7 +42,7 @@ class PricingHandlerTest {
 
     @Test
     void theRunSpanCarriesTheCounts() {
-        given(job.run()).willReturn(new PricingRunSummary(30, 2, 1, 25, 1, 1, 0, 0, 0, 4, 180));
+        given(job.run()).willReturn(new PricingRunSummary(30, 2, 1, 25, 1, 1, 0, 0, 0, 0, 4, 180));
         InMemorySpanExporter spans = InMemorySpanExporter.create();
 
         new PricingHandler(job, Tracing.exportingTo(spans, "np-pricing")).handleRequest(emptyInput(), output, null);
@@ -54,7 +54,7 @@ class PricingHandlerTest {
 
     @Test
     void anIncompleteRunMarksTheSpanAsFailed() {
-        given(job.run()).willReturn(new PricingRunSummary(30, 2, 0, 25, 0, 0, 0, 1, 2, 2, 180));
+        given(job.run()).willReturn(new PricingRunSummary(30, 2, 0, 25, 0, 0, 0, 0, 1, 2, 2, 180));
         InMemorySpanExporter spans = InMemorySpanExporter.create();
         PricingHandler traced = new PricingHandler(job, Tracing.exportingTo(spans, "np-pricing"));
 

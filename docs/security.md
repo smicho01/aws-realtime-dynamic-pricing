@@ -229,6 +229,24 @@ alarm covers an API that is down. Attacks that need real credentials, such as a 
 the wrong scope or an ID token, stay in the build tests above. Run it by hand:
 `./scripts/probe-api.sh <env> security`. Design and costs: ADR 0014.
 
+## Fake demand
+
+Prices follow demand, so demand is an attack surface: views and add-to-carts are free to send,
+and a script could push a price to the ceiling. Authentication alone does not help, because a
+real client can be scripted. Two layers stop it (ADR 0015):
+
+- **Once per session.** A view or add-to-cart counts at most once per session, product and
+  15 minutes. The demand-counter enforces it in the same DynamoDB transaction as the event id
+  dedup, so it holds under retries and parallel batches. Repeats are counted as
+  `repeatSessionSignals`, not as demand.
+- **Anomaly guard.** A bot can invent a new session id for every event. So from twice the normal
+  demand, the pricing engine raises a price only when at least 5 % of the demand score comes
+  from orders. Orders cost the attacker real money; views and carts cost nothing. A held rise
+  keeps the price, logs a warning with the product and its counts, and lets decreases through.
+
+The guardrails of the pricing engine (at most 130 % of base, 5 % per change, one change per
+10 minutes) still limit any rise that gets past both layers.
+
 ## Other controls
 
 - **Network**: the API instance accepts only its port, and only from one allowed address
@@ -264,7 +282,9 @@ Open items, fixed step by step before a production release:
 - **TLS**: the API still speaks plain HTTP, so a bearer token could be read on the way to
   the instance. Tokens expire within an hour, but HTTPS in front of the API is required
   before `pr`.
-- **Rate limiting**: not yet in place.
+- **Rate limiting**: not yet in place. Fake demand cannot move prices (see
+  [Fake demand](#fake-demand)), but a client could still send many events and add cost.
+  Planned per client before `pr`.
 - **Revocation**: deleting or rotating an app client stops new tokens, but tokens already
   issued stay valid until they expire (at most an hour).
 

@@ -31,6 +31,9 @@ import java.util.Optional;
  *   <li>A {@code price_changed} event, written to the same stream by the pricing function, is
  *       ignored: prices are not demand. Counting it would also feed the pricing back into itself.</li>
  *   <li>A duplicate event is skipped; the transaction in {@link DemandCounter} detects it.</li>
+ *   <li>A repeat view or cart of the same session, product and 15-minute window is skipped too,
+ *       and counted as a repeat session signal in the batch summary. It is not an error, so it is
+ *       not retried.</li>
  *   <li>A DynamoDB failure (throttling, outage) stops the batch and reports the sequence number
  *       of the failed record. Lambda then retries from that record, so earlier records are not
  *       sent again. After the retries run out, the event source mapping sends the batch
@@ -87,6 +90,7 @@ public class DemandCounterHandler implements RequestHandler<KinesisEvent, Stream
     private StreamsEventResponse countBatch(KinesisEvent event) {
         int counted = 0;
         int duplicates = 0;
+        int repeatSessionSignals = 0;
         int skipped = 0;
         int ignored = 0;
 
@@ -113,6 +117,7 @@ public class DemandCounterHandler implements RequestHandler<KinesisEvent, Stream
                 switch (tracing.eventFromRequest(countable.traceparent(), () -> demandCounter.count(countable))) {
                     case COUNTED -> counted++;
                     case DUPLICATE -> duplicates++;
+                    case REPEAT_SESSION_SIGNAL -> repeatSessionSignals++;
                 }
             } catch (SdkException e) {
                 JsonLog.error("Counting failed, the batch is retried from this record",
@@ -120,12 +125,12 @@ public class DemandCounterHandler implements RequestHandler<KinesisEvent, Stream
                         "eventId", shopperEvent.get().eventId(),
                         "error", e.getClass().getSimpleName(),
                         "reason", e.getMessage());
-                logSummary(event, counted, duplicates, skipped, ignored, 1);
+                logSummary(event, new BatchCounts(counted, duplicates, repeatSessionSignals, skipped, ignored, 1));
                 return failedFrom(sequenceNumber);
             }
         }
 
-        logSummary(event, counted, duplicates, skipped, ignored, 0);
+        logSummary(event, new BatchCounts(counted, duplicates, repeatSessionSignals, skipped, ignored, 0));
         return new StreamsEventResponse();
     }
 
@@ -160,22 +165,27 @@ public class DemandCounterHandler implements RequestHandler<KinesisEvent, Stream
                 "data", data.length() > 500 ? data.substring(0, 500) : data);
     }
 
-    private static void logSummary(KinesisEvent event, int counted, int duplicates, int skipped, int ignored,
-                                   int failed) {
+    private record BatchCounts(int counted, int duplicates, int repeatSessionSignals, int skipped, int ignored,
+                               int failed) {
+    }
+
+    private static void logSummary(KinesisEvent event, BatchCounts counts) {
         Span.current().setAllAttributes(Attributes.builder()
                 .put("batch.records", event.getRecords().size())
-                .put("batch.counted", counted)
-                .put("batch.duplicates", duplicates)
-                .put("batch.skipped", skipped)
-                .put("batch.failed", failed)
+                .put("batch.counted", counts.counted())
+                .put("batch.duplicates", counts.duplicates())
+                .put("batch.repeat_session_signals", counts.repeatSessionSignals())
+                .put("batch.skipped", counts.skipped())
+                .put("batch.failed", counts.failed())
                 .build());
         JsonLog.info("Batch processed",
                 "records", event.getRecords().size(),
-                "counted", counted,
-                "duplicates", duplicates,
-                "skipped", skipped,
-                "ignored", ignored,
-                "failed", failed);
+                "counted", counts.counted(),
+                "duplicates", counts.duplicates(),
+                "repeatSessionSignals", counts.repeatSessionSignals(),
+                "skipped", counts.skipped(),
+                "ignored", counts.ignored(),
+                "failed", counts.failed());
     }
 
     private static StreamsEventResponse failedFrom(String sequenceNumber) {

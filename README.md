@@ -8,11 +8,13 @@ taxi fares at rush hour.
 1. **Shoppers view, add to cart and buy.** Every action is an event. The API sends it to a
    Kinesis stream.
 2. **A Lambda counts the events** per product and minute in DynamoDB. Every event counts
-   exactly once, even when it arrives twice.
+   exactly once, even when it arrives twice, and a view or add-to-cart counts once per shopper
+   session and product every 15 minutes, so a script repeating itself adds nothing.
 3. **Every minute, another Lambda looks at the last 15 minutes** and compares the demand with
    what is normal for that product. An order weighs 10, an add-to-cart 3, a view 1.
 4. **High demand raises the price, no demand lowers it**, always inside guardrails: at most 5 %
    per change, at most once per 10 minutes, always between 90 % and 130 % of the base price.
+   A surge of views without orders behind it does not raise the price: it looks like a bot.
 5. **Trending uses the same signal.** The pricing Lambda stores each product's demand score,
    and `GET /products/trending` lists the products with the highest score.
 6. **Every price change is recorded** as a `price_changed` event with a one-sentence reason.
@@ -45,6 +47,8 @@ product's normal level. The price follows the score, but only inside guardrails:
 | Price ceiling | 130 % of the base price |
 | Maximum step | 5 % per change |
 | Cooldown | 10 minutes per product |
+| Repeat views and carts | count once per session, product and 15 minutes |
+| Anomaly guard | from 2 x the normal demand, a rise needs at least 5 % of the score from orders |
 
 These are the real rules, used in `pr`. In `np` the pricing runs in **demo mode**: 1 minute
 cooldown and 10 % steps, so a burst of demand shows on the price within minutes instead of an
@@ -52,6 +56,11 @@ hour. Floor, ceiling and the demand score stay the same.
 
 **Every customer sees the same price.** Prices depend on demand for a product, never on who is
 looking at it. There is no per-user personalisation.
+
+**Fake demand does not move prices.** Views and add-to-carts cost nothing to send, so a bot
+could push a price to the ceiling. Two defences stop it: repeats from one session are counted
+once, and a big surge must be backed by orders, which cost real money. A held rise is logged
+with its reason. See [docs/security.md](docs/security.md#fake-demand) and ADR 0015.
 
 **Every price change is explainable.** Each change is stored as an event with its inputs and
 reason, so a SQL query can answer "why did this product cost 12 % more at 14:32?".

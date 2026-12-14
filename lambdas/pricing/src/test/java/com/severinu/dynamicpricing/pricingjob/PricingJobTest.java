@@ -96,6 +96,25 @@ class PricingJobTest {
     }
 
     @Test
+    void holdsARiseOnDemandWithoutOrdersAndStillStoresTheScore() {
+        givenProducts(product("p-001", "100.00", 50, 50, 3));
+        givenDemand("p-001", minute(250, 10, 0), minute(20, 0, 0));
+
+        PricingRunSummary summary = job.run();
+
+        assertThat(summary.heldAnomalies()).isEqualTo(1);
+        assertThat(summary.raised()).isZero();
+        assertThat(summary.failed()).isFalse();
+        assertThat(summary.scoresUpdated()).isEqualTo(1);
+        ArgumentCaptor<UpdateItemRequest> update = ArgumentCaptor.forClass(UpdateItemRequest.class);
+        verify(dynamoDb).updateItem(update.capture());
+        assertThat(update.getValue().updateExpression()).doesNotContain("currentPrice");
+        assertThat(update.getValue().expressionAttributeValues().get(":score").n()).isEqualTo("300");
+        verify(kinesis, never()).putRecord(any(PutRecordRequest.class));
+        verify(dynamoDb, never()).transactWriteItems(any(TransactWriteItemsRequest.class));
+    }
+
+    @Test
     void lowersPriceWhenDemandIsGone() {
         givenProducts(product("p-002", "120.00", 50, 50, 7));
         givenDemand("p-002");
@@ -112,7 +131,7 @@ class PricingJobTest {
     void sameEventIdForTheSameChange() {
         var decision = new PricingEngine(PricingRules.defaults()).decide(
                 ProductCatalog.toProduct(product("p-001", "100.00", 50, 50, 3)).state(),
-                new DemandCounts(100, 0, 0), NOW);
+                new DemandCounts(50, 0, 5), NOW);
 
         assertThat(PriceChangedEvent.from(decision, 4).eventId())
                 .isEqualTo(PriceChangedEvent.from(decision, 4).eventId())
@@ -129,9 +148,9 @@ class PricingJobTest {
                 inCooldown,
                 product("p-004", "100.00", 50, 0, 1));
         givenDemand("p-001", minute(50, 0, 0));
-        givenDemand("p-002", minute(500, 0, 0));
-        givenDemand("p-003", minute(500, 0, 0));
-        givenDemand("p-004", minute(500, 0, 0));
+        givenDemand("p-002", minute(250, 0, 25));
+        givenDemand("p-003", minute(250, 0, 25));
+        givenDemand("p-004", minute(250, 0, 25));
 
         PricingRunSummary summary = job.run();
 
@@ -179,7 +198,7 @@ class PricingJobTest {
     void keepsThreeDecimalsInTheHistoryKeySoItSortsAsText() {
         var decision = new PricingEngine(PricingRules.defaults()).decide(
                 ProductCatalog.toProduct(product("p-001", "100.00", 50, 50, 3)).state(),
-                new DemandCounts(100, 0, 0), Instant.parse("2026-12-10T14:00:30Z"));
+                new DemandCounts(50, 0, 5), Instant.parse("2026-12-10T14:00:30Z"));
 
         assertThat(PriceHistoryItem.from(decision, 4).get("changedAt").s()).isEqualTo("2026-12-10T14:00:30.000Z");
     }
@@ -234,7 +253,7 @@ class PricingJobTest {
     @Test
     void doesNotPublishWhenTheProductChangedDuringTheRun() {
         givenProducts(product("p-001", "100.00", 50, 50, 3));
-        givenDemand("p-001", minute(200, 0, 0));
+        givenDemand("p-001", minute(100, 0, 10));
         given(dynamoDb.transactWriteItems(any(TransactWriteItemsRequest.class))).willThrow(canceled("ConditionalCheckFailed"));
 
         PricingRunSummary summary = job.run();
@@ -249,7 +268,7 @@ class PricingJobTest {
     @Test
     void countsATransactionCanceledForAnotherReasonAsAnError() {
         givenProducts(product("p-001", "100.00", 50, 50, 3));
-        givenDemand("p-001", minute(200, 0, 0));
+        givenDemand("p-001", minute(100, 0, 10));
         given(dynamoDb.transactWriteItems(any(TransactWriteItemsRequest.class))).willThrow(canceled("ThrottlingError"));
 
         PricingRunSummary summary = job.run();
@@ -263,7 +282,7 @@ class PricingJobTest {
     @Test
     void reportsChangeThatCouldNotBePublished() {
         givenProducts(product("p-001", "100.00", 50, 50, 3));
-        givenDemand("p-001", minute(200, 0, 0));
+        givenDemand("p-001", minute(100, 0, 10));
         givenUpdatesSucceed();
         given(kinesis.putRecord(any(PutRecordRequest.class))).willThrow(
                 software.amazon.awssdk.services.kinesis.model.ProvisionedThroughputExceededException.builder()
@@ -281,7 +300,7 @@ class PricingJobTest {
         givenProducts(product("p-001", "100.00", 50, 50, 1), product("p-002", "100.00", 50, 50, 1));
         given(dynamoDb.query(argThat((QueryRequest request) -> isFor(request, "p-001"))))
                 .willThrow(ProvisionedThroughputExceededException.builder().message("slow down").build());
-        givenDemand("p-002", minute(200, 0, 0));
+        givenDemand("p-002", minute(100, 0, 10));
         givenUpdatesSucceed();
         given(kinesis.putRecord(any(PutRecordRequest.class))).willReturn(PutRecordResponse.builder().build());
 

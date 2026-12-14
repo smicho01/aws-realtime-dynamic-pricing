@@ -20,5 +20,6 @@ records are not rewritten.
 | [0012](0012-api-authentication-with-cognito-client-credentials.md) | API authentication with Cognito, OAuth2 client credentials | Accepted |
 | [0013](0013-integration-tests-on-localstack.md) | Integration tests on LocalStack, security regression tests with real tokens | Accepted |
 | [0014](0014-observability-in-free-tiers-with-opentelemetry-and-a-live-probe.md) | Observability in free tiers: alarms, a live probe and OpenTelemetry traces in X-Ray | Accepted |
+| [0015](0015-fake-demand-protection.md) | Fake demand: count once per session, hold rises not backed by orders | Accepted |
 
 Format: context, decision, consequences. One page at most.

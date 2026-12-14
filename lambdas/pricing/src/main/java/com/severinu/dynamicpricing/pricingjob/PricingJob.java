@@ -23,6 +23,9 @@ import java.time.temporal.ChronoUnit;
  * <p>The decision time is cut to milliseconds: enough to order the changes, and easier to read
  * in events and logs than the nanoseconds of the system clock.
  *
+ * <p>A rise held by the anomaly guard is logged as a warning with the product id and its counts,
+ * so a suspected bot attack can be found in the logs; the demand score is still stored.
+ *
  * <p>A failure on one product is logged and the run moves on to the next one: one throttled
  * read must not freeze the prices of the whole catalogue. The next run, a minute later, tries
  * again with fresh data.
@@ -62,7 +65,7 @@ public class PricingJob {
         }
 
         return new PricingRunSummary(counts.products, counts.raised, counts.lowered, counts.unchanged,
-                counts.cooldown, counts.notPriced, counts.conflicts, counts.unpublished, counts.errors,
+                counts.cooldown, counts.notPriced, counts.heldAnomalies, counts.conflicts, counts.unpublished, counts.errors,
                 counts.scoresUpdated, Duration.between(startedAt, clock.instant()).toMillis());
     }
 
@@ -74,6 +77,19 @@ public class PricingJob {
             case NO_CHANGE -> counts.unchanged++;
             case COOLDOWN -> counts.cooldown++;
             case OUT_OF_STOCK, NO_BASELINE -> counts.notPriced++;
+            case HELD_ANOMALY -> {
+                counts.heldAnomalies++;
+                JsonLog.warn("Price rise held, demand not backed by orders",
+                        "productId", decision.productId(),
+                        "views", demand.views(),
+                        "carts", demand.carts(),
+                        "orders", demand.orders(),
+                        "demandScore", decision.demandScore(),
+                        "baselineScore", decision.baselineScore(),
+                        "price", decision.previousPrice(),
+                        "targetPrice", decision.targetPrice(),
+                        "reason", decision.reason());
+            }
             case PRICE_RAISED, PRICE_LOWERED -> {
                 applyChange(product, decision, counts);
                 return;
@@ -125,6 +141,7 @@ public class PricingJob {
         int unchanged;
         int cooldown;
         int notPriced;
+        int heldAnomalies;
         int conflicts;
         int unpublished;
         int errors;

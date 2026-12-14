@@ -18,6 +18,14 @@ import java.time.Duration;
  * @param lowStockThreshold stock at or below which the low stock premium can apply (5)
  * @param lowStockPremium  extra multiplier when stock is low and demand is above baseline (0.05),
  *                         like the last seats of a cheap fare class
+ * @param anomalyDemandRatio demand ratio from which a rise must be backed by orders (2.0). Below it
+ *                         the target is at most +10 %, within normal ups and downs; from 4 times the
+ *                         baseline the target is already the ceiling, so the guard has to start
+ *                         well before that.
+ * @param minOrderShare    share of the demand score that must come from orders for such a rise (0.05).
+ *                         Normal shoppers bring about 10 to 15 %: one order in fifty sessions weighs
+ *                         as much as ten views. Views and carts cost a bot nothing, orders cost money.
+ *                         Zero switches the guard off.
  */
 public record PricingRules(
         BigDecimal floorRatio,
@@ -26,7 +34,9 @@ public record PricingRules(
         Duration cooldown,
         BigDecimal elasticity,
         int lowStockThreshold,
-        BigDecimal lowStockPremium
+        BigDecimal lowStockPremium,
+        BigDecimal anomalyDemandRatio,
+        BigDecimal minOrderShare
 ) {
 
     public PricingRules {
@@ -44,9 +54,18 @@ public record PricingRules(
         if (lowStockThreshold < 0) {
             throw new IllegalArgumentException("lowStockThreshold cannot be negative: " + lowStockThreshold);
         }
+        if (anomalyDemandRatio.compareTo(BigDecimal.ONE) < 0) {
+            throw new IllegalArgumentException("anomalyDemandRatio must be at least 1: " + anomalyDemandRatio);
+        }
+        if (minOrderShare.signum() < 0 || minOrderShare.compareTo(BigDecimal.ONE) > 0) {
+            throw new IllegalArgumentException("minOrderShare must lie between 0 and 1: " + minOrderShare);
+        }
     }
 
-    /** The rules described in the README: 90-130 % of base, 5 % steps, 10 minutes cooldown. */
+    /**
+     * The rules described in the README: 90-130 % of base, 5 % steps, 10 minutes cooldown, and no
+     * rise on demand of twice the baseline or more unless at least 5 % of it comes from orders.
+     */
     public static PricingRules defaults() {
         return new PricingRules(
                 new BigDecimal("0.90"),
@@ -55,6 +74,8 @@ public record PricingRules(
                 Duration.ofMinutes(10),
                 new BigDecimal("0.10"),
                 5,
+                new BigDecimal("0.05"),
+                new BigDecimal("2.0"),
                 new BigDecimal("0.05"));
     }
 

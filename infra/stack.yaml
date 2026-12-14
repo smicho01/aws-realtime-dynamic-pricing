@@ -347,7 +347,9 @@ Resources:
 
   # Ids of events already counted, for idempotency: Kinesis delivers at least once, so the
   # same event can arrive twice. Kept 24 hours, the retention of the stream, so a redelivery
-  # can never outlive its id. Derived data, so no point-in-time recovery even in prod.
+  # can never outlive its id. Also holds session markers (session#<sessionId>#<productId>#<type>#<window>,
+  # kept 30 minutes): a view or cart counts once per session, product and 15-minute window.
+  # Derived data, so no point-in-time recovery even in prod.
   ProcessedEventsTable:
     Type: AWS::DynamoDB::Table
     Properties:
@@ -374,8 +376,8 @@ Resources:
       SqsManagedSseEnabled: true
 
   # Execution role of the demand-counter. The managed policy lets Lambda read the stream and
-  # write logs; the inline policy allows exactly the two writes of the counting transaction
-  # and sending failed batches to the dead-letter queue.
+  # write logs; the inline policy allows exactly the writes of the counting transaction (event id
+  # and session marker puts, counter update) and sending failed batches to the dead-letter queue.
   DemandCounterRole:
     Type: AWS::IAM::Role
     Properties:
@@ -1648,7 +1650,7 @@ Resources:
               "properties": {
                 "title": "Shopper events counted (per 5 minutes)",
                 "region": "${AWS::Region}", "view": "timeSeries",
-                "query": "SOURCE '${DemandCounterLogGroup}' | filter message = 'Batch processed' | stats sum(counted) as events_counted, sum(duplicates) as duplicates_skipped, sum(skipped) as invalid_skipped by bin(5m)"
+                "query": "SOURCE '${DemandCounterLogGroup}' | filter message = 'Batch processed' | stats sum(counted) as events_counted, sum(duplicates) as duplicates_skipped, sum(repeatSessionSignals) as repeat_session_signals, sum(skipped) as invalid_skipped by bin(5m)"
               }
             },
             {

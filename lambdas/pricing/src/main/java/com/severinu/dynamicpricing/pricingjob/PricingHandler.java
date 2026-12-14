@@ -67,6 +67,7 @@ public class PricingHandler implements RequestStreamHandler {
                 .put("pricing.products", summary.products())
                 .put("pricing.raised", summary.raised())
                 .put("pricing.lowered", summary.lowered())
+                .put("pricing.held_anomalies", summary.heldAnomalies())
                 .put("pricing.conflicts", summary.conflicts())
                 .put("pricing.errors", summary.errors())
                 .build());
@@ -77,6 +78,7 @@ public class PricingHandler implements RequestStreamHandler {
                 "unchanged", summary.unchanged(),
                 "cooldown", summary.cooldown(),
                 "notPriced", summary.notPriced(),
+                "heldAnomalies", summary.heldAnomalies(),
                 "conflicts", summary.conflicts(),
                 "unpublished", summary.unpublished(),
                 "errors", summary.errors(),
@@ -107,7 +109,9 @@ public class PricingHandler implements RequestStreamHandler {
                 "cooldownMinutes", rules.cooldown().toMinutes(),
                 "maxStepPercent", percent(rules.maxStepRatio()),
                 "floorPercent", percent(rules.floorRatio()),
-                "ceilingPercent", percent(rules.ceilingRatio()));
+                "ceilingPercent", percent(rules.ceilingRatio()),
+                "anomalyDemandRatio", rules.anomalyDemandRatio().toPlainString(),
+                "minOrderSharePercent", percent(rules.minOrderShare()));
         return new PricingJob(
                 new ProductCatalog(dynamoDb, requiredEnv("PRODUCTS_TABLE_NAME"),
                         requiredEnv("PRICE_HISTORY_TABLE_NAME")),

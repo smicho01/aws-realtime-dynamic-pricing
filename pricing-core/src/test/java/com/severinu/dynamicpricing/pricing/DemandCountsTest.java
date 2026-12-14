@@ -19,6 +19,7 @@ class DemandCountsTest {
     })
     void weighsEventsByIntentToBuy(long views, long carts, long orders, long expectedScore) {
         assertThat(new DemandCounts(views, carts, orders).score()).isEqualTo(expectedScore);
+        assertThat(new DemandCounts(views, carts, orders).orderScore()).isEqualTo(10 * orders);
     }
 
     @Test
@@ -31,6 +32,7 @@ class DemandCountsTest {
     @Test
     void noneHasZeroScore() {
         assertThat(DemandCounts.NONE.score()).isZero();
+        assertThat(DemandCounts.NONE.orderScore()).isZero();
     }
 
     @ParameterizedTest

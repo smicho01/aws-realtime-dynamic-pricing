@@ -9,6 +9,7 @@ package com.severinu.dynamicpricing.pricingjob;
  * @param unchanged     prices already at their target
  * @param cooldown      prices that would change but changed less than the cooldown ago
  * @param notPriced     products out of stock or without a baseline
+ * @param heldAnomalies price rises held because the demand was not backed by orders
  * @param conflicts     price changes not written because the product changed during the run
  * @param unpublished   price changes written but missing in the stream
  * @param errors        products that could not be priced because of an AWS error
@@ -22,6 +23,7 @@ public record PricingRunSummary(
         int unchanged,
         int cooldown,
         int notPriced,
+        int heldAnomalies,
         int conflicts,
         int unpublished,
         int errors,

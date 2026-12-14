@@ -73,7 +73,7 @@ class PricingRunIT {
         seedDemand(hot, "2026-12-13T12:00", 0, 10, 1);
         seedDemand(quiet, "2026-12-13T12:00", 30, 0, 0);
         seedDemand(quiet, "2026-12-13T11:40", 1000, 0, 0);
-        seedDemand(cooling, "2026-12-13T11:59", 120, 0, 0);
+        seedDemand(cooling, "2026-12-13T11:59", 100, 0, 2);
     }
 
     @Test
@@ -81,7 +81,7 @@ class PricingRunIT {
         PricingRunSummary summary = runAt(NOW);
 
         assertThat(summary).usingRecursiveComparison().ignoringFields("durationMs")
-                .isEqualTo(new PricingRunSummary(4, 1, 1, 0, 1, 1, 0, 0, 0, 4, 0));
+                .isEqualTo(new PricingRunSummary(4, 1, 1, 0, 1, 1, 0, 0, 0, 0, 4, 0));
 
         assertThat(price(hot)).isEqualByComparingTo("105.00");
         assertThat(product(hot).get("version").n()).isEqualTo("1");

@@ -257,7 +257,7 @@ In the CloudWatch console, Logs Insights, select the log group and run:
 ```
 filter message = "Batch processed"
 | stats sum(records) as records, sum(counted) as counted, sum(duplicates) as duplicates,
-        sum(skipped) as skipped, sum(failed) as failed by bin(5m)
+        sum(repeatSessionSignals) as repeats, sum(skipped) as skipped, sum(failed) as failed by bin(5m)
 | sort bin(5m) desc
 ```
 
@@ -358,13 +358,22 @@ ordinary run: it can change prices, and the cooldown counts from it.
 ### Send a burst of demand
 
 ```bash
-./scripts/send-events.sh "$ENV" p-005 200            # 200 views
-./scripts/send-events.sh "$ENV" p-005 20 order       # 20 orders, worth 200 views
+./scripts/send-events.sh "$ENV" p-005 20 order                  # 20 orders, worth 200 views
+./scripts/send-events.sh "$ENV" p-005 200                       # 200 views from 200 sessions
+./scripts/send-events.sh "$ENV" p-005 200 view same-session     # 200 views from one session
 ```
 
 The demand score is `views + 3 x carts + 10 x orders` over 15 minutes, compared with the
 product's `baselineDemand` (p-005: 25). Score 200 is eight times the baseline, enough for the
 target to reach the ceiling.
+
+Two protections against fake demand (step 22) decide what counts:
+
+- A view or cart counts once per session, product and 15 minutes. The third command adds one
+  view, not 200; the demand-counter logs the rest as `repeatSessionSignals`.
+- From twice the baseline, a rise needs at least 5 % of the score from orders. 200 views
+  without orders are held: the pricing log shows `Price rise held, demand not backed by orders`
+  and the run summary `heldAnomalies`. The 20 orders raise the price.
 
 ### Watch the prices
 
@@ -425,9 +434,18 @@ filter message = "Price changed"
 | limit 50
 ```
 
+Rises held by the anomaly guard, with the counts behind them:
+
+```
+filter message = "Price rise held, demand not backed by orders"
+| fields @timestamp, productId, views, carts, orders, demandScore, baselineScore, price, targetPrice
+| sort @timestamp desc
+| limit 50
+```
+
 ```
 filter message = "Pricing run finished"
-| stats sum(raised) as raised, sum(lowered) as lowered, sum(cooldown) as cooldown,
+| stats sum(raised) as raised, sum(lowered) as lowered, sum(heldAnomalies) as held, sum(cooldown) as cooldown,
         sum(conflicts) as conflicts, sum(errors) as errors, sum(scoresUpdated) as scores,
         avg(durationMs) as avgMs by bin(15m)
 | sort bin(15m) desc

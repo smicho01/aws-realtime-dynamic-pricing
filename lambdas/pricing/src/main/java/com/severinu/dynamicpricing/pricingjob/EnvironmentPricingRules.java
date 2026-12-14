@@ -47,7 +47,9 @@ public final class EnvironmentPricingRules {
                 cooldown,
                 defaults.elasticity(),
                 defaults.lowStockThreshold(),
-                defaults.lowStockPremium());
+                defaults.lowStockPremium(),
+                defaults.anomalyDemandRatio(),
+                defaults.minOrderShare());
     }
 
     private static Optional<Integer> wholeNumber(UnaryOperator<String> environment, String name, int min, int max) {

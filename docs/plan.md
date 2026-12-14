@@ -576,8 +576,24 @@ how fast (5 % per change, 10 minute cooldown) a price moves, not whether the dem
 Rate limiting per client (a Spring filter keyed by the token's client id, free, or an AWS WAF
 rate-based rule, about 5 to 6 USD per month) stays in the security backlog of step 23.
 
-**Split:** 22a count once per session, 22b anomaly guard with metric and alarms, 22c bot mode
-in the traffic generator and docs.
+Done in small sub-steps, each deployed and verified on `np` before the next. Decisions in
+ADR 0015. Docs are updated with each sub-step.
+
+- **22a. Count once per session.** Done. The marker key also holds the event type
+  (`session#<sessionId>#<productId>#<type>#<window>`): without it, a real shopper's add-to-cart
+  after a view of the same product would be dropped (found by the integration test). Repeats
+  show as `repeatSessionSignals` in the batch log and on the dashboard. `send-events.sh` gives
+  every event its own session; `same-session` acts like a bot. *Verified:* 30 views from one
+  session added 1 view, 30 views from 30 sessions added 30.
+- **22b. Anomaly guard.** Done. `HELD_ANOMALY` when demand is at least 2 times the baseline and
+  less than 5 % of the score comes from orders (`anomalyDemandRatio`, `minOrderShare` in
+  `PricingRules`). 2 times instead of the 5 times first planned: with elasticity 0.10 the target
+  reaches the ceiling at 4 times, so a guard from 5 times would never act. *Verified:* 5 times
+  the baseline in views held the rise (target 83.20, price kept at 61.54), orders on top raised
+  the price to 74.45.
+- **22c. Metrics and alarms.** `MaxEventsPerProductPerMinute` and `DemandAnomaliesHeld` in
+  Embedded Metric Format, two alarms, runbook, dashboard widgets.
+- **22d. Bot mode** in the traffic generator, final docs and diagram.
 
 **Verify:**
 - Bot mode with one session: the views count once per window, the price does not move.

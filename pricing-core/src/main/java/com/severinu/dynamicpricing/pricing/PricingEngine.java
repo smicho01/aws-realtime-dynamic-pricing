@@ -16,6 +16,9 @@ import java.time.temporal.ChronoUnit;
  *   <li>Target multiplier = 1 + elasticity x (ratio - 1), plus the low stock premium when stock is
  *       low and demand above baseline, clamped to [floor, ceiling].</li>
  *   <li>Target price = base price x multiplier, rounded half up to cents.</li>
+ *   <li>Anomaly guard: when demand is at least the anomaly ratio and less than the minimum share
+ *       of its score comes from orders, a rise is held. Views and carts are free to fake, so a
+ *       surge without purchases is treated as possible bot traffic. A decrease still goes ahead.</li>
  *   <li>Cooldown: no change within the cooldown after the minute of the last change.</li>
  *   <li>Step limit: move towards the target by at most the max step of the current price.</li>
  *   <li>Band: the result always lies within [floor, ceiling] of the base price, even when that
@@ -69,6 +72,15 @@ public class PricingEngine {
                     "%s: price already at target %s.".formatted(demandText, target));
         }
 
+        if (target.compareTo(current) > 0 && isNotBackedByOrders(demand, ratio)) {
+            return unchanged(product, score, ratio, target, DecisionOutcome.HELD_ANOMALY, now,
+                    "%s, but only %s %% of it from orders (%d views, %d carts, %d orders; at least %s %% needed): "
+                            .formatted(demandText, percent(orderShare(demand)), demand.views(), demand.carts(),
+                                    demand.orders(), percent(rules.minOrderShare()))
+                            + "rise to target %s held as possible fake demand, price kept at %s."
+                            .formatted(target, current));
+        }
+
         Instant nextChangeAllowed = product.lastPriceChange()
                 .map(lastChange -> lastChange.truncatedTo(ChronoUnit.MINUTES).plus(rules.cooldown()))
                 .orElse(Instant.MIN);
@@ -93,6 +105,17 @@ public class PricingEngine {
                         current, newPrice, percentChange(current, newPrice), limitText);
         return new PricingDecision(product.productId(), current, newPrice, target, score, product.baselineScore(),
                 ratio, outcome, reason, now);
+    }
+
+    private boolean isNotBackedByOrders(DemandCounts demand, BigDecimal ratio) {
+        return ratio.compareTo(rules.anomalyDemandRatio()) >= 0
+                && BigDecimal.valueOf(demand.orderScore())
+                .compareTo(rules.minOrderShare().multiply(BigDecimal.valueOf(demand.score()))) < 0;
+    }
+
+    private static BigDecimal orderShare(DemandCounts demand) {
+        return BigDecimal.valueOf(demand.orderScore())
+                .divide(BigDecimal.valueOf(demand.score()), RATIO_SCALE, RoundingMode.HALF_UP);
     }
 
     private BigDecimal targetPrice(BigDecimal basePrice, BigDecimal ratio, boolean lowStockPremium) {

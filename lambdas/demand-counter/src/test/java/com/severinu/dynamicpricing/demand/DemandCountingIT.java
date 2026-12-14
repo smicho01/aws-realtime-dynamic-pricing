@@ -18,7 +18,7 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * The handler against real DynamoDB transactions: what the conditional put and the counter
+ * The handler against real DynamoDB transactions: what the conditional puts and the counter
  * update really do, which the unit tests can only assume with a mocked client.
  *
  * <p>Every test uses its own product id, so the tests share the tables without seeing each
@@ -51,6 +51,77 @@ class DemandCountingIT {
         assertThat(counters.get("orders").n()).isEqualTo("1");
         assertThat(Long.parseLong(counters.get("expiresAt").n())).isEqualTo(
                 RECEIVED_AT.truncatedTo(ChronoUnit.MINUTES).plus(Duration.ofHours(2)).getEpochSecond());
+    }
+
+    @Test
+    void viewsAndCartsOfOneSessionCountOncePerProductAndWindow() {
+        String productId = newProductId();
+        String otherProductId = newProductId();
+
+        StreamsEventResponse response = handler.handleRequest(batch(
+                record("1", event(UUID.randomUUID(), "view", productId, "s-bot", RECEIVED_AT)),
+                record("2", event(UUID.randomUUID(), "view", productId, "s-bot", RECEIVED_AT)),
+                record("3", event(UUID.randomUUID(), "view", productId, "s-bot", RECEIVED_AT.plusSeconds(30))),
+                record("4", event(UUID.randomUUID(), "cart", productId, "s-bot", RECEIVED_AT)),
+                record("5", event(UUID.randomUUID(), "cart", productId, "s-bot", RECEIVED_AT)),
+                record("6", event(UUID.randomUUID(), "view", otherProductId, "s-bot", RECEIVED_AT))), null);
+
+        assertThat(response.getBatchItemFailures()).isNullOrEmpty();
+        assertThat(demandItem(productId).get("views").n()).isEqualTo("1");
+        assertThat(demandItem(productId).get("carts").n()).isEqualTo("1");
+        assertThat(demandItem(otherProductId).get("views").n()).isEqualTo("1");
+    }
+
+    @Test
+    void differentSessionsEachCount() {
+        String productId = newProductId();
+
+        handler.handleRequest(batch(
+                record("1", event(UUID.randomUUID(), "view", productId, "s-a", RECEIVED_AT)),
+                record("2", event(UUID.randomUUID(), "view", productId, "s-b", RECEIVED_AT)),
+                record("3", event(UUID.randomUUID(), "view", productId, "s-c", RECEIVED_AT))), null);
+
+        assertThat(demandItem(productId).get("views").n()).isEqualTo("3");
+    }
+
+    @Test
+    void everyOrderOfOneSessionCounts() {
+        String productId = newProductId();
+
+        handler.handleRequest(batch(
+                record("1", event(UUID.randomUUID(), "order", productId, "s-buyer", RECEIVED_AT)),
+                record("2", event(UUID.randomUUID(), "order", productId, "s-buyer", RECEIVED_AT))), null);
+
+        assertThat(demandItem(productId).get("orders").n()).isEqualTo("2");
+    }
+
+    @Test
+    void theSameSessionCountsAgainInTheNextWindow() {
+        String productId = newProductId();
+        Instant nextWindow = RECEIVED_AT.plus(DemandCounter.SESSION_WINDOW);
+
+        handler.handleRequest(batch(
+                record("1", event(UUID.randomUUID(), "view", productId, "s-back", RECEIVED_AT)),
+                record("2", event(UUID.randomUUID(), "view", productId, "s-back", nextWindow))), null);
+
+        assertThat(demandItem(productId).get("views").n()).isEqualTo("1");
+        assertThat(demandItem(productId, nextWindow.toString().substring(0, 16)).get("views").n()).isEqualTo("1");
+    }
+
+    @Test
+    void theSessionMarkerExpiresThirtyMinutesAfterItsWindowStarts() {
+        String productId = newProductId();
+        ShopperEventRecord view = new ShopperEventRecord(
+                UUID.randomUUID(), EventType.VIEW, productId, "s-ttl", RECEIVED_AT, null);
+
+        handler.handleRequest(batch(record("1", event(view.eventId(), "view", productId, "s-ttl", RECEIVED_AT))), null);
+
+        Map<String, AttributeValue> marker = LocalDynamoDb.client().getItem(request -> request
+                .tableName(LocalDynamoDb.PROCESSED_EVENTS_TABLE)
+                .key(Map.of("eventId", AttributeValue.fromS(DemandCounter.sessionMarker(view))))
+                .consistentRead(true)).item();
+        assertThat(Long.parseLong(marker.get("expiresAt").n())).isEqualTo(
+                DemandCounter.windowStart(RECEIVED_AT).plus(Duration.ofMinutes(30)).getEpochSecond());
     }
 
     @Test
@@ -128,9 +199,13 @@ class DemandCountingIT {
     }
 
     private static Map<String, AttributeValue> demandItem(String productId) {
+        return demandItem(productId, MINUTE);
+    }
+
+    private static Map<String, AttributeValue> demandItem(String productId, String minute) {
         return LocalDynamoDb.client().getItem(request -> request
                 .tableName(LocalDynamoDb.DEMAND_TABLE)
-                .key(Map.of("productId", AttributeValue.fromS(productId), "minute", AttributeValue.fromS(MINUTE)))
+                .key(Map.of("productId", AttributeValue.fromS(productId), "minute", AttributeValue.fromS(minute)))
                 .consistentRead(true)).item();
     }
 
@@ -138,11 +213,16 @@ class DemandCountingIT {
         return "p-it-" + UUID.randomUUID().toString().substring(0, 8);
     }
 
+    /** An event from its own new session, so the once-per-session rule does not apply. */
     private static String event(UUID eventId, String type, String productId) {
+        return event(eventId, type, productId, "s-it-" + UUID.randomUUID(), RECEIVED_AT);
+    }
+
+    private static String event(UUID eventId, String type, String productId, String sessionId, Instant receivedAt) {
         return """
-                {"schemaVersion":1,"eventId":"%s","type":"%s","productId":"%s","sessionId":"s-it",\
+                {"schemaVersion":1,"eventId":"%s","type":"%s","productId":"%s","sessionId":"%s",\
                 "occurredAt":"%s","receivedAt":"%s"}
-                """.formatted(eventId, type, productId, RECEIVED_AT.minusSeconds(1), RECEIVED_AT);
+                """.formatted(eventId, type, productId, sessionId, receivedAt.minusSeconds(1), receivedAt);
     }
 
     private static KinesisEvent.KinesisEventRecord record(String sequenceNumber, String data) {
