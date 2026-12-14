@@ -236,6 +236,10 @@ the wrong scope or an ID token, stay in the build tests above. Run it by hand:
   through SSM Session Manager.
 - **Monitoring**: CloudWatch alarms email on Lambda errors, failed batches, stream lag, an API
   that is down and a breach found by the live probe.
+- **Tracing**: the API ignores trace headers sent by callers (`traceparent`, B3, `baggage`,
+  `X-Amzn-Trace-Id`), so nobody outside can force every request into X-Ray or choose trace ids.
+  Spans carry the route template, status and AWS call names, never tokens or request bodies.
+  The CloudWatch agent that forwards them listens on localhost only.
 - **Instance metadata**: IMDSv2 is required, which blocks the classic SSRF path to instance
   credentials.
 - **IAM**: every component has its own role with least privilege. No long-lived access keys

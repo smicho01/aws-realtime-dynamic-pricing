@@ -2,6 +2,7 @@ package com.severinu.dynamicpricing.config;
 
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import software.amazon.awssdk.core.interceptor.ExecutionInterceptor;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.kinesis.KinesisClient;
 
@@ -15,9 +16,10 @@ import software.amazon.awssdk.services.kinesis.KinesisClient;
 public class KinesisConfig {
 
     @Bean
-    public KinesisClient kinesisClient(KinesisProperties properties) {
+    public KinesisClient kinesisClient(KinesisProperties properties, ExecutionInterceptor awsSdkTracingInterceptor) {
         return KinesisClient.builder()
                 .region(Region.of(properties.region()))
+                .overrideConfiguration(config -> config.addExecutionInterceptor(awsSdkTracingInterceptor))
                 .build();
     }
 }

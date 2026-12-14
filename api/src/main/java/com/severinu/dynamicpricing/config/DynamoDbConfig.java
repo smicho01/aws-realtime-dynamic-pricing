@@ -2,6 +2,7 @@ package com.severinu.dynamicpricing.config;
 
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import software.amazon.awssdk.core.interceptor.ExecutionInterceptor;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 
@@ -17,9 +18,10 @@ import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 public class DynamoDbConfig {
 
     @Bean
-    public DynamoDbClient dynamoDbClient(DynamoDbProperties properties) {
+    public DynamoDbClient dynamoDbClient(DynamoDbProperties properties, ExecutionInterceptor awsSdkTracingInterceptor) {
         return DynamoDbClient.builder()
                 .region(Region.of(properties.region()))
+                .overrideConfiguration(config -> config.addExecutionInterceptor(awsSdkTracingInterceptor))
                 .build();
     }
 }

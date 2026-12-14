@@ -23,6 +23,7 @@
         <aws.sdk.version>2.60.1</aws.sdk.version>
         <springdoc.version>3.2.1</springdoc.version>
         <json-schema-validator.version>3.0.9</json-schema-validator.version>
+        <opentelemetry-instrumentation.version>2.34.0-alpha</opentelemetry-instrumentation.version>
     </properties>
 
     <!-- AWS SDK BOM: aligns versions of all AWS SDK modules, so they are declared without a version below. -->
@@ -61,6 +62,18 @@
             <groupId>org.springdoc</groupId>
             <artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
             <version>${springdoc.version}</version>
+        </dependency>
+
+        <!-- Traces of requests and AWS calls, sent over OTLP to the CloudWatch agent on the instance. -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-opentelemetry</artifactId>
+        </dependency>
+        <!-- Must match the OpenTelemetry SDK managed by Spring Boot (instrumentation 2.34 = SDK 1.68). -->
+        <dependency>
+            <groupId>io.opentelemetry.instrumentation</groupId>
+            <artifactId>opentelemetry-aws-sdk-2.2</artifactId>
+            <version>${opentelemetry-instrumentation.version}</version>
         </dependency>
 
         <!-- Only the synchronous AWS clients are used, so the Netty-based async HTTP client is excluded. -->
@@ -115,6 +128,11 @@
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-security-oauth2-resource-server-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>io.opentelemetry</groupId>
+            <artifactId>opentelemetry-sdk-testing</artifactId>
             <scope>test</scope>
         </dependency>
         <!-- Checks the stream record against docs/api/events/shopper-event.v1.schema.json. -->

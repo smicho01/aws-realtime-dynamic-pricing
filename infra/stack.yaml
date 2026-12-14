@@ -172,6 +172,7 @@ Resources:
             Action: sts:AssumeRole
       ManagedPolicyArns:
         - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+        - arn:aws:iam::aws:policy/AWSXRayDaemonWriteAccess
       Policies:
         - PolicyName: read-products-publish-events-read-jar-and-issuer
           PolicyDocument:
@@ -243,7 +244,23 @@ Resources:
           }
           trap 'signal 1' ERR
 
-          dnf install -y java-21-amazon-corretto-headless aws-cfn-bootstrap
+          dnf install -y java-21-amazon-corretto-headless aws-cfn-bootstrap amazon-cloudwatch-agent
+
+          # The agent receives the API's spans over OTLP on localhost only and sends them to X-Ray.
+          cat > /opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json <<'AGENT'
+          {
+            "traces": {
+              "traces_collected": {
+                "otlp": {
+                  "grpc_endpoint": "127.0.0.1:4317",
+                  "http_endpoint": "127.0.0.1:4318"
+                }
+              }
+            }
+          }
+          AGENT
+          /opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl -a fetch-config -m ec2 -s \
+            -c file:/opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json
 
           useradd --system --no-create-home --shell /sbin/nologin pricingapi
           mkdir -p /opt/dynamic-pricing-api
@@ -259,6 +276,7 @@ Resources:
           Environment=APP_ENVIRONMENT=${Environment}
           Environment=AWS_REGION=${AWS::Region}
           Environment=PRODUCTS_TABLE_NAME=${ProductsTable}
+          Environment=TRACING_EXPORT_ENABLED=true
           ExecStartPre=+/usr/bin/aws s3 cp s3://${ArtifactsBucketName}/api/${Environment}/dynamic-pricing-api.jar /opt/dynamic-pricing-api/app.jar
           ExecStart=/usr/bin/java -Xmx512m -jar /opt/dynamic-pricing-api/app.jar
           Restart=on-failure
@@ -370,6 +388,7 @@ Resources:
             Action: sts:AssumeRole
       ManagedPolicyArns:
         - arn:aws:iam::aws:policy/service-role/AWSLambdaKinesisExecutionRole
+        - arn:aws:iam::aws:policy/AWSXRayDaemonWriteAccess
       Policies:
         - PolicyName: count-demand-once
           PolicyDocument:
@@ -413,6 +432,10 @@ Resources:
       Timeout: 60
       SnapStart:
         ApplyOn: PublishedVersions
+      # X-Ray: Lambda samples 1 invocation a second plus 5 % of the rest and passes the trace
+      # header to the function, whose OpenTelemetry spans join that trace.
+      TracingConfig:
+        Mode: Active
       Environment:
         Variables:
           DEMAND_TABLE_NAME: !Ref DemandTable
@@ -479,6 +502,7 @@ Resources:
             Action: sts:AssumeRole
       ManagedPolicyArns:
         - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+        - arn:aws:iam::aws:policy/AWSXRayDaemonWriteAccess
       Policies:
         - PolicyName: set-prices
           PolicyDocument:
@@ -525,6 +549,10 @@ Resources:
       Timeout: 60
       SnapStart:
         ApplyOn: PublishedVersions
+      # X-Ray: Lambda samples 1 invocation a second plus 5 % of the rest and passes the trace
+      # header to the function, whose OpenTelemetry spans join that trace.
+      TracingConfig:
+        Mode: Active
       Environment:
         Variables:
           PRODUCTS_TABLE_NAME: !Ref ProductsTable
@@ -1570,6 +1598,146 @@ Resources:
       TreatMissingData: notBreaching
       AlarmActions: [!Ref AlertsTopicArn]
 
+  # ---------------------------------------------------------------------------------------------
+  # Dashboard: the whole flow on one page, from events entering the stream to prices changing,
+  # with every alarm on top. Free: an account gets 3 dashboards of up to 50 metrics each. The two
+  # log widgets run a Logs Insights query when the page is opened (0.005 USD per GB scanned; the
+  # logs here are a few MB).
+  # ---------------------------------------------------------------------------------------------
+  Dashboard:
+    Type: AWS::CloudWatch::Dashboard
+    Properties:
+      DashboardName: !Sub ${ProjectName}-${Environment}
+      DashboardBody: !Sub |
+        {
+          "start": "-PT3H",
+          "widgets": [
+            {
+              "type": "text", "x": 0, "y": 0, "width": 24, "height": 2,
+              "properties": {
+                "markdown": "## Dynamic pricing (${Environment})\nShopper events enter the stream, the demand-counter counts them per minute, the pricing function sets prices every minute, Firehose copies everything to the data lake. The api-probe checks the API health every 5 minutes and its access control every 6 hours."
+              }
+            },
+            {
+              "type": "alarm", "x": 0, "y": 2, "width": 24, "height": 3,
+              "properties": {
+                "title": "Alarms",
+                "alarms": [
+                  "${DemandCounterErrorsAlarm.Arn}",
+                  "${PricingErrorsAlarm.Arn}",
+                  "${DeadLetterQueueAlarm.Arn}",
+                  "${DemandCounterIteratorAgeAlarm.Arn}",
+                  "${ApiHealthAlarm.Arn}",
+                  "${ApiProbeErrorsAlarm.Arn}",
+                  "${SecurityProbeBreachAlarm.Arn}"
+                ]
+              }
+            },
+            {
+              "type": "metric", "x": 0, "y": 5, "width": 8, "height": 6,
+              "properties": {
+                "title": "Events into the stream (per minute)",
+                "region": "${AWS::Region}", "view": "timeSeries", "stat": "Sum", "period": 60,
+                "metrics": [
+                  ["AWS/Kinesis", "IncomingRecords", "StreamName", "${EventsStream}", {"label": "records"}]
+                ]
+              }
+            },
+            {
+              "type": "log", "x": 8, "y": 5, "width": 8, "height": 6,
+              "properties": {
+                "title": "Shopper events counted (per 5 minutes)",
+                "region": "${AWS::Region}", "view": "timeSeries",
+                "query": "SOURCE '${DemandCounterLogGroup}' | filter message = 'Batch processed' | stats sum(counted) as events_counted, sum(duplicates) as duplicates_skipped, sum(skipped) as invalid_skipped by bin(5m)"
+              }
+            },
+            {
+              "type": "metric", "x": 16, "y": 5, "width": 8, "height": 6,
+              "properties": {
+                "title": "Demand-counter lag (ms behind the stream)",
+                "region": "${AWS::Region}", "view": "timeSeries", "stat": "Maximum", "period": 60,
+                "metrics": [
+                  ["AWS/Lambda", "IteratorAge", "FunctionName", "${DemandCounterFunction}", {"label": "iterator age"}]
+                ],
+                "annotations": {"horizontal": [{"label": "alarm", "value": 120000}]}
+              }
+            },
+            {
+              "type": "log", "x": 0, "y": 11, "width": 8, "height": 6,
+              "properties": {
+                "title": "Price changes (per 5 minutes)",
+                "region": "${AWS::Region}", "view": "timeSeries",
+                "query": "SOURCE '${PricingLogGroup}' | filter message = 'Price changed' | stats count(*) as changes by outcome, bin(5m)"
+              }
+            },
+            {
+              "type": "metric", "x": 8, "y": 11, "width": 8, "height": 6,
+              "properties": {
+                "title": "Lambda errors",
+                "region": "${AWS::Region}", "view": "timeSeries", "stat": "Sum", "period": 300,
+                "metrics": [
+                  ["AWS/Lambda", "Errors", "FunctionName", "${DemandCounterFunction}", {"label": "demand-counter"}],
+                  ["AWS/Lambda", "Errors", "FunctionName", "${PricingFunction}", {"label": "pricing"}],
+                  ["AWS/Lambda", "Errors", "FunctionName", "${ApiProbeFunction}", {"label": "api-probe"}]
+                ]
+              }
+            },
+            {
+              "type": "metric", "x": 16, "y": 11, "width": 8, "height": 6,
+              "properties": {
+                "title": "Lambda duration p95 (ms)",
+                "region": "${AWS::Region}", "view": "timeSeries", "stat": "p95", "period": 300,
+                "metrics": [
+                  ["AWS/Lambda", "Duration", "FunctionName", "${DemandCounterFunction}", {"label": "demand-counter"}],
+                  ["AWS/Lambda", "Duration", "FunctionName", "${PricingFunction}", {"label": "pricing"}]
+                ]
+              }
+            },
+            {
+              "type": "metric", "x": 0, "y": 17, "width": 4, "height": 6,
+              "properties": {
+                "title": "API healthy (1 = up)",
+                "region": "${AWS::Region}", "view": "timeSeries", "stat": "Minimum", "period": 300,
+                "metrics": [
+                  ["RealtimeDynamicPricing", "ApiHealthy", "Environment", "${Environment}", {"label": "healthy"}]
+                ],
+                "yAxis": {"left": {"min": 0, "max": 1}}
+              }
+            },
+            {
+              "type": "metric", "x": 4, "y": 17, "width": 4, "height": 6,
+              "properties": {
+                "title": "Security probe breaches (per run)",
+                "region": "${AWS::Region}", "view": "timeSeries", "stat": "Maximum", "period": 21600,
+                "metrics": [
+                  ["RealtimeDynamicPricing", "SecurityProbeBreaches", "Environment", "${Environment}", {"label": "breaches"}]
+                ],
+                "yAxis": {"left": {"min": 0}}
+              }
+            },
+            {
+              "type": "metric", "x": 8, "y": 17, "width": 8, "height": 6,
+              "properties": {
+                "title": "Failed batches in the dead-letter queue",
+                "region": "${AWS::Region}", "view": "timeSeries", "stat": "Maximum", "period": 300,
+                "metrics": [
+                  ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", "${DemandCounterDeadLetterQueue.QueueName}", {"label": "messages"}]
+                ]
+              }
+            },
+            {
+              "type": "metric", "x": 16, "y": 17, "width": 8, "height": 6,
+              "properties": {
+                "title": "Records delivered to the data lake",
+                "region": "${AWS::Region}", "view": "timeSeries", "stat": "Sum", "period": 300,
+                "metrics": [
+                  ["AWS/Firehose", "DeliveryToS3.Records", "DeliveryStreamName", "${EventsFirehose}", {"label": "records"}]
+                ]
+              }
+            }
+          ]
+        }
+
 Outputs:
   Environment:
     Value: !Ref Environment
@@ -1603,6 +1771,8 @@ Outputs:
     Value: !GetAtt PricingVersion.Version
   ApiProbeFunctionName:
     Value: !Ref ApiProbeFunction
+  DashboardName:
+    Value: !Ref Dashboard
   PricingScheduleName:
     Value: !Ref PricingSchedule
   PricingMode:

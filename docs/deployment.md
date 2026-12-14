@@ -18,6 +18,8 @@ and change nothing until you approve it.
 - [Data lake](#data-lake)
 - [API probe](#api-probe)
 - [Alarms and alerts](#alarms-and-alerts)
+- [Dashboard](#dashboard)
+- [Tracing (X-Ray)](#tracing-x-ray)
 - [Destroy](#destroy)
 - [Working session routine](#working-session-routine)
 - [Costs](#costs)
@@ -80,7 +82,7 @@ Every resource name contains the environment code, for example
 | Stack | Template | Contents |
 |---|---|---|
 | `realtime-dynamic-pricing-bootstrap` | `infra/bootstrap.yaml` | Artifacts bucket (Lambda code, API jar), monthly cost budget with email alerts, SNS topic `realtime-dynamic-pricing-alerts` with your email subscribed, used by the alarms of every environment. Shared by all environments. |
-| `realtime-dynamic-pricing-<env>` | `infra/stack.yaml` | Everything the environment runs: SSM parameter marking the environment, DynamoDB `products`, `demand`, `processed-events` and `price-history` tables, Kinesis `events` stream, API on EC2 with its security group and role, `demand-counter` Lambda with its event source mapping and dead-letter queue, `pricing` Lambda with its schedule, data lake (S3 bucket, Firehose, Glue database with `events` and `products` tables, Athena workgroup with saved queries), Cognito user pool with its token domain, resource server, app clients `traffic-generator` and `demo-ui`, the SSM parameter with the token issuer, the `api-probe` Lambda with its security group and schedule, and CloudWatch alarms. It grows step by step. |
+| `realtime-dynamic-pricing-<env>` | `infra/stack.yaml` | Everything the environment runs: SSM parameter marking the environment, DynamoDB `products`, `demand`, `processed-events` and `price-history` tables, Kinesis `events` stream, API on EC2 with its security group and role, `demand-counter` Lambda with its event source mapping and dead-letter queue, `pricing` Lambda with its schedule, data lake (S3 bucket, Firehose, Glue database with `events` and `products` tables, Athena workgroup with saved queries), Cognito user pool with its token domain, resource server, app clients `traffic-generator` and `demo-ui`, the SSM parameter with the token issuer, the `api-probe` Lambda with its security group and schedules, CloudWatch alarms and a dashboard. It grows step by step. |
 
 ## Deploy
 
@@ -155,11 +157,13 @@ Every environment runs the API on its own EC2 instance:
 - **Role**: read-only access to this environment's products table, `Query` on its demand and
   price-history tables (for the charts), publishing to this
   environment's events stream, read access to this environment's jar and its token issuer
-  parameter, SSM. The AWS SDK in the API uses these credentials automatically.
-- **Startup**: user data runs once on first boot. It installs Java 21 (Amazon Corretto) and the
-  systemd service `dynamic-pricing-api`, which runs as the unprivileged user `pricingapi` with
-  `APP_ENVIRONMENT`, `AWS_REGION` and `PRODUCTS_TABLE_NAME` set, and downloads the current jar
-  from S3 before every start.
+  parameter, SSM, writing traces to X-Ray. The AWS SDK in the API uses these credentials
+  automatically.
+- **Startup**: user data runs once on first boot. It installs Java 21 (Amazon Corretto), the
+  CloudWatch agent (receives the API's traces, see [Tracing](#tracing-x-ray)) and the systemd
+  service `dynamic-pricing-api`, which runs as the unprivileged user `pricingapi` with
+  `APP_ENVIRONMENT`, `AWS_REGION`, `PRODUCTS_TABLE_NAME` and `TRACING_EXPORT_ENABLED` set, and
+  downloads the current jar from S3 before every start.
 - **Readiness**: a `CreationPolicy` makes CloudFormation wait up to 10 minutes for `cfn-signal`
   from the instance, sent only after the API answers its health check. A successful deploy
   therefore means a working API; a failed start rolls the stack back.
@@ -456,6 +460,74 @@ stored only in the bootstrap stack parameters, never in the repository. The topi
 encrypted with KMS: CloudWatch needs a customer managed key for that (1 USD a month), and alarm
 messages carry names and numbers, no data.
 
+## Dashboard
+
+CloudWatch dashboard `realtime-dynamic-pricing-<env>`: the whole flow on one page, last 3 hours
+by default. Open it from the CloudWatch console (Dashboards), or print the link with
+[the commands reference](commands.md#open-the-dashboard).
+
+| Widget | Shows |
+|---|---|
+| Alarms | the state of every alarm of the environment |
+| Events into the stream | records per minute arriving in Kinesis |
+| Shopper events counted | counted events, skipped duplicates and skipped invalid records per 5 minutes (Logs Insights); `price_changed` events in the stream are not counted |
+| Demand-counter lag | how far behind the stream counting is, with the alarm threshold |
+| Price changes | raised and lowered prices per 5 minutes (Logs Insights) |
+| Lambda errors | errors of demand-counter, pricing and api-probe |
+| Lambda duration p95 | how long demand-counter batches and pricing runs take |
+| API healthy | `ApiHealthy`, 1 = up |
+| Security probe breaches | `SecurityProbeBreaches` per security run (every 6 hours), 0 = good |
+| Failed batches | messages in the dead-letter queue |
+| Records delivered to the data lake | Firehose deliveries to S3 |
+
+The dashboard is part of the environment stack, so it disappears with `destroy` and comes back
+with the next deploy.
+
+## Tracing (X-Ray)
+
+The API and the `demand-counter` and `pricing` functions are traced with OpenTelemetry and the
+traces land in AWS X-Ray (CloudWatch console, Traces and Trace Map). AWS put the X-Ray SDKs into
+maintenance mode in February 2026 and recommends OpenTelemetry instead, so nothing here uses them.
+
+### Lambda functions
+
+The functions use the OpenTelemetry SDK directly:
+
+- **Active tracing** on both functions: Lambda decides per invocation whether to sample it
+  (1 a second plus 5 % of the rest) and passes the X-Ray trace header to the function.
+- **One span per invocation** continues that trace, with the batch or run counts as attributes
+  (`batch.counted`, `pricing.raised`, ...). A failed run marks the span as an error.
+- **One child span per AWS SDK call** (OpenTelemetry instrumentation of the AWS SDK), so a trace
+  shows every DynamoDB transaction and Kinesis put with its duration.
+- **Export over UDP** to the X-Ray endpoint Lambda runs next to the function: no collector, no
+  Lambda layer, no CloudWatch Transaction Search. The roles only gained the right to write traces
+  (`AWSXRayDaemonWriteAccess`).
+- **SnapStart**: tracing is set up before the snapshot like the AWS clients. Span ids come from
+  `SecureRandom`, which stays unique across environments restored from one snapshot. X-Ray also
+  shows a `Restore` subsegment for restored environments.
+- Tests and local runs have no X-Ray endpoint, so tracing is switched off there automatically.
+
+### API
+
+- **Spring Boot tracing** (`spring-boot-starter-opentelemetry`): one server span per request,
+  Spring Security's spans below it (`authorize request`, `secured request`), and one client span
+  per DynamoDB or Kinesis call through the same AWS SDK instrumentation as the functions.
+- **Sampling**: a share of requests starts a trace, 20 % in `np` (enough for a demo session to
+  fill the Trace Map) and 5 % in `pr` (`management.tracing.sampling.probability`).
+- **Caller trace headers are ignored**: a filter in front of everything hides `traceparent`,
+  `tracestate`, `baggage`, B3 and `X-Amzn-Trace-Id` from the rest of the API. A caller can
+  therefore neither force sampling of every request (and fill the free tier) nor pick trace ids.
+- **Export**: the API sends spans over OTLP/HTTP to `127.0.0.1:4318`, where the CloudWatch agent
+  on the same instance listens and forwards them to X-Ray with the instance role. The agent
+  listens on localhost only, the security group does not open the port, and the agent is told
+  to collect traces only (no metrics, no logs). Export is on only where `TRACING_EXPORT_ENABLED`
+  is `true`, which the systemd unit sets, so tests and `./mvnw spring-boot:run` send nothing.
+- **New instance needed**: the agent is installed by user data, which runs only on first boot.
+  An instance created before step 21f gets it after `./scripts/destroy.sh np` and a new deploy.
+
+API, stream and functions are separate traces for now; step 21g carries the trace context through
+the Kinesis records so a `POST /events` and the batch that counts it form one trace.
+
 ## Destroy
 
 ```bash
@@ -511,6 +583,12 @@ The bootstrap stack stays between sessions. It costs close to nothing.
   `np` has 7. SNS email notifications: the first 1,000 a month are free. Custom metrics: the
   first 10 are free; the probe publishes two (`ApiHealthy`, `SecurityProbeBreaches`). The probe
   runs about 8,760 times a month, inside the Lambda and Scheduler free tiers; a Lambda in a VPC
-  has no extra charge.
+  has no extra charge. Dashboards: 3 per account are free; `np` has one. Its two log widgets run
+  a Logs Insights query each time the page is opened, a fraction of a cent.
+- X-Ray: the first 100,000 traces recorded and 1,000,000 retrieved each month are free, then
+  5 USD per million recorded. Lambda samples at most about 1 invocation a second per function:
+  the pricing runs give 43,200 a month if `np` ran all month, a working session a few thousand.
+  The API traces 20 % of requests in `np`: an hour of traffic generator and demo UI gives a few
+  thousand traces. The CloudWatch agent itself is free.
 - The budget covers the whole account, not only this project, and only sends alerts.
   It never stops or deletes resources.

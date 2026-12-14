@@ -20,6 +20,29 @@ management:
     web:
       exposure:
         include: health,info
+  tracing:
+    # On EC2 only: the CloudWatch agent on the instance receives the spans and sends them to X-Ray.
+    export:
+      enabled: ${TRACING_EXPORT_ENABLED:false}
+    # Share of requests that start a trace; each environment sets its own.
+    sampling:
+      probability: 0.05
+  opentelemetry:
+    resource-attributes:
+      service.name: realtime-dynamic-pricing-${app.environment}-api
+    tracing:
+      export:
+        otlp:
+          endpoint: http://127.0.0.1:4318/v1/traces
+  # Traces only: metrics stay in CloudWatch, logs stay in the journal.
+  otlp:
+    metrics:
+      export:
+        enabled: false
+  logging:
+    export:
+      otlp:
+        enabled: false
 
 app:
   environment: ${APP_ENVIRONMENT:np}

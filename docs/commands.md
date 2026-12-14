@@ -26,6 +26,7 @@ export BOOTSTRAP_STACK=realtime-dynamic-pricing-bootstrap
 - [Pricing Lambda](#pricing-lambda)
 - [Data lake](#data-lake)
 - [Alarms](#alarms)
+- [Tracing (X-Ray)](#tracing-x-ray)
 - [API authentication (Cognito)](#api-authentication-cognito)
 - [Traffic generator](#traffic-generator)
 - [Demo UI](#demo-ui)
@@ -561,6 +562,12 @@ aws glue get-table --database-name "dynamic_pricing_${ENV}" --name events \
 
 ## Alarms
 
+### Open the dashboard
+
+```bash
+open "https://${AWS_REGION}.console.aws.amazon.com/cloudwatch/home?region=${AWS_REGION}#dashboards/dashboard/realtime-dynamic-pricing-${ENV}"
+```
+
 ### Show the state of every alarm
 
 ```bash
@@ -671,6 +678,69 @@ aws cloudwatch set-alarm-state \
   --alarm-name "realtime-dynamic-pricing-$ENV-pricing-errors" \
   --state-value ALARM \
   --state-reason "Manual test of the alert email"
+```
+
+## Tracing (X-Ray)
+
+### Open the traces
+
+```bash
+open "https://${AWS_REGION}.console.aws.amazon.com/cloudwatch/home?region=${AWS_REGION}#xray:traces/query"
+```
+
+Trace Map (`#xray:service-map/map`) shows the API and the functions with DynamoDB and Kinesis
+behind them.
+
+### List the traces of the last 10 minutes
+
+```bash
+aws xray get-trace-summaries \
+  --start-time "$(( $(date +%s) - 600 ))" \
+  --end-time "$(date +%s)" \
+  --query "TraceSummaries[].[Id, Duration, HasError, EntryPoint.Name]" \
+  --output table
+```
+
+### Show one trace as segments
+
+```bash
+aws xray batch-get-traces --trace-ids <trace id> \
+  --query "Traces[0].Segments[].Document" --output text \
+  | jq -r '[.name, ((.end_time - .start_time) * 1000 | floor | tostring) + " ms"] | @tsv'
+```
+
+### Only the API requests that failed
+
+```bash
+aws xray get-trace-summaries \
+  --start-time "$(( $(date +%s) - 3600 ))" \
+  --end-time "$(date +%s)" \
+  --filter-expression 'service("realtime-dynamic-pricing-'"$ENV"'-api") AND (fault OR error)' \
+  --query "TraceSummaries[].[Id, Duration, Http.HttpURL, Http.HttpStatus]" --output table
+```
+
+### Check the CloudWatch agent on the API instance
+
+```bash
+INSTANCE_ID=$(aws cloudformation describe-stacks --stack-name "realtime-dynamic-pricing-${ENV}" \
+  --query "Stacks[0].Outputs[?OutputKey=='ApiInstanceId'].OutputValue" --output text)
+COMMAND_ID=$(aws ssm send-command --instance-ids "$INSTANCE_ID" \
+  --document-name AWS-RunShellScript \
+  --parameters 'commands=["/opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl -a status","tail -n 20 /opt/aws/amazon-cloudwatch-agent/logs/amazon-cloudwatch-agent.log"]' \
+  --query "Command.CommandId" --output text)
+sleep 3
+aws ssm get-command-invocation --command-id "$COMMAND_ID" --instance-id "$INSTANCE_ID" \
+  --query "StandardOutputContent" --output text
+```
+
+### Only the failed pricing runs
+
+```bash
+aws xray get-trace-summaries \
+  --start-time "$(( $(date +%s) - 3600 ))" \
+  --end-time "$(date +%s)" \
+  --filter-expression 'service("realtime-dynamic-pricing-'"$ENV"'-pricing") AND fault' \
+  --query "TraceSummaries[].[Id, Duration]" --output table
 ```
 
 ## API authentication (Cognito)

@@ -3,3 +3,9 @@ app:
   cors:
     # The demo UI from `npm run dev` (Vite). Comma-separated; CORS_ALLOWED_ORIGINS overrides.
     allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173}
+
+# Every fifth request is traced, so a short demo session already fills the X-Ray trace map.
+management:
+  tracing:
+    sampling:
+      probability: 0.2
