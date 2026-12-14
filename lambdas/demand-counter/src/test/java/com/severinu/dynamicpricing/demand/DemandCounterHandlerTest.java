@@ -2,6 +2,8 @@ package com.severinu.dynamicpricing.demand;
 
 import com.amazonaws.services.lambda.runtime.events.KinesisEvent;
 import com.amazonaws.services.lambda.runtime.events.StreamsEventResponse;
+import io.opentelemetry.api.common.AttributeKey;
+import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
@@ -34,6 +36,25 @@ class DemandCounterHandlerTest {
     private final DynamoDbClient dynamoDb = mock(DynamoDbClient.class);
     private final DemandCounterHandler handler = new DemandCounterHandler(
             new DemandCounter(dynamoDb, "demand", "processed-events", Clock.fixed(NOW, ZoneOffset.UTC)));
+
+    @Test
+    void theBatchSpanCarriesTheCounts() {
+        given(dynamoDb.transactWriteItems(any(TransactWriteItemsRequest.class)))
+                .willReturn(TransactWriteItemsResponse.builder().build());
+        InMemorySpanExporter spans = InMemorySpanExporter.create();
+        DemandCounterHandler traced = new DemandCounterHandler(
+                new DemandCounter(dynamoDb, "demand", "processed-events", Clock.fixed(NOW, ZoneOffset.UTC)),
+                Tracing.exportingTo(spans, "np-demand-counter"));
+
+        traced.handleRequest(batch(
+                record("1", event("view", "p-001", "2026-12-09T17:29:41Z")),
+                record("2", "not json")), null);
+
+        var attributes = spans.getFinishedSpanItems().getFirst().getAttributes();
+        assertThat(attributes.get(AttributeKey.longKey("batch.records"))).isEqualTo(2);
+        assertThat(attributes.get(AttributeKey.longKey("batch.counted"))).isEqualTo(1);
+        assertThat(attributes.get(AttributeKey.longKey("batch.skipped"))).isEqualTo(1);
+    }
 
     @Test
     void countsEventInTheMinuteItWasReceived() {

@@ -58,6 +58,29 @@
             <artifactId>jackson-databind</artifactId>
         </dependency>
 
+        <!-- Tracing: spans for the invocation and every AWS SDK call, exported to X-Ray. -->
+        <dependency>
+            <groupId>io.opentelemetry</groupId>
+            <artifactId>opentelemetry-sdk</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.opentelemetry.instrumentation</groupId>
+            <artifactId>opentelemetry-aws-sdk-2.2</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.opentelemetry.contrib</groupId>
+            <artifactId>opentelemetry-aws-xray-propagator</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>software.amazon.distro.opentelemetry</groupId>
+            <artifactId>aws-distro-opentelemetry-xray-udp-span-exporter</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.opentelemetry</groupId>
+            <artifactId>opentelemetry-sdk-testing</artifactId>
+            <scope>test</scope>
+        </dependency>
+
         <dependency>
             <groupId>org.junit.jupiter</groupId>
             <artifactId>junit-jupiter</artifactId>

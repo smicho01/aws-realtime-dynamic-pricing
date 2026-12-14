@@ -41,6 +41,13 @@
         <assertj.version>3.27.7</assertj.version>
         <json-schema-validator.version>3.0.9</json-schema-validator.version>
         <testcontainers.version>2.0.5</testcontainers.version>
+        <!-- Tracing in the Lambdas: OpenTelemetry SDK, spans for AWS SDK calls, X-Ray trace header
+             of the invocation, export to the X-Ray endpoint inside Lambda. The instrumentation BOM
+             also pins the matching SDK version: instrumentation and SDK must come from one release
+             train, a newer SDK breaks the instrumentation at runtime. -->
+        <opentelemetry-instrumentation.version>2.34.0-alpha</opentelemetry-instrumentation.version>
+        <opentelemetry-contrib.version>1.63.0-alpha</opentelemetry-contrib.version>
+        <xray-udp-span-exporter.version>1.0.0</xray-udp-span-exporter.version>
     </properties>
 
     <dependencyManagement>
@@ -63,6 +70,23 @@
                 <version>${testcontainers.version}</version>
                 <type>pom</type>
                 <scope>import</scope>
+            </dependency>
+            <dependency>
+                <groupId>io.opentelemetry.instrumentation</groupId>
+                <artifactId>opentelemetry-instrumentation-bom-alpha</artifactId>
+                <version>${opentelemetry-instrumentation.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <dependency>
+                <groupId>io.opentelemetry.contrib</groupId>
+                <artifactId>opentelemetry-aws-xray-propagator</artifactId>
+                <version>${opentelemetry-contrib.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>software.amazon.distro.opentelemetry</groupId>
+                <artifactId>aws-distro-opentelemetry-xray-udp-span-exporter</artifactId>
+                <version>${xray-udp-span-exporter.version}</version>
             </dependency>
             <dependency>
                 <groupId>org.junit</groupId>

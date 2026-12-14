@@ -4,6 +4,8 @@ import com.amazonaws.services.lambda.runtime.Context;
 import com.amazonaws.services.lambda.runtime.RequestHandler;
 import com.amazonaws.services.lambda.runtime.events.KinesisEvent;
 import com.amazonaws.services.lambda.runtime.events.StreamsEventResponse;
+import io.opentelemetry.api.common.Attributes;
+import io.opentelemetry.api.trace.Span;
 import software.amazon.awssdk.core.exception.SdkException;
 import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
@@ -35,8 +37,9 @@ import java.util.Optional;
  *       details to the dead-letter queue.</li>
  * </ul>
  *
- * <p>Clients are created once per execution environment, in the constructor. With SnapStart
- * this happens before the snapshot, so restored environments skip that work.
+ * <p>Clients and tracing are created once per execution environment, in the constructor. With
+ * SnapStart this happens before the snapshot, so restored environments skip that work. Each batch
+ * is one span in X-Ray, with its counts as attributes and a child span per DynamoDB call.
  */
 public class DemandCounterHandler implements RequestHandler<KinesisEvent, StreamsEventResponse> {
 
@@ -47,24 +50,40 @@ public class DemandCounterHandler implements RequestHandler<KinesisEvent, Stream
     private static final String PRICE_CHANGED = "price_changed";
 
     private final DemandCounter demandCounter;
+    private final Tracing tracing;
 
     public DemandCounterHandler() {
+        this(Tracing.fromEnvironment());
+    }
+
+    private DemandCounterHandler(Tracing tracing) {
         this(new DemandCounter(
                 DynamoDbClient.builder()
                         .region(Region.of(requiredEnv("AWS_REGION")))
                         .httpClient(UrlConnectionHttpClient.create())
+                        .overrideConfiguration(config -> config.addExecutionInterceptor(tracing.awsSdkInterceptor()))
                         .build(),
                 requiredEnv("DEMAND_TABLE_NAME"),
                 requiredEnv("PROCESSED_EVENTS_TABLE_NAME"),
-                Clock.systemUTC()));
+                Clock.systemUTC()),
+                tracing);
     }
 
     DemandCounterHandler(DemandCounter demandCounter) {
+        this(demandCounter, Tracing.disabled());
+    }
+
+    DemandCounterHandler(DemandCounter demandCounter, Tracing tracing) {
         this.demandCounter = demandCounter;
+        this.tracing = tracing;
     }
 
     @Override
     public StreamsEventResponse handleRequest(KinesisEvent event, Context context) {
+        return tracing.invocation(() -> countBatch(event));
+    }
+
+    private StreamsEventResponse countBatch(KinesisEvent event) {
         int counted = 0;
         int duplicates = 0;
         int skipped = 0;
@@ -141,6 +160,13 @@ public class DemandCounterHandler implements RequestHandler<KinesisEvent, Stream
 
     private static void logSummary(KinesisEvent event, int counted, int duplicates, int skipped, int ignored,
                                    int failed) {
+        Span.current().setAllAttributes(Attributes.builder()
+                .put("batch.records", event.getRecords().size())
+                .put("batch.counted", counted)
+                .put("batch.duplicates", duplicates)
+                .put("batch.skipped", skipped)
+                .put("batch.failed", failed)
+                .build());
         JsonLog.info("Batch processed",
                 "records", event.getRecords().size(),
                 "counted", counted,
