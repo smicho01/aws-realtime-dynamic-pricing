@@ -38,6 +38,22 @@ class ShopperEventRecordSchemaTest {
     }
 
     @Test
+    void recordOfATracedRequestMatchesTheSchema() {
+        String record = JSON.writeValueAsString(
+                cartRecord().withTraceparent("00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"));
+
+        assertThat(errors(record)).isEmpty();
+    }
+
+    @Test
+    void schemaRejectsAMalformedTraceparent() {
+        ObjectNode record = JSON.valueToTree(cartRecord());
+        record.put("traceparent", "trace-me-please");
+
+        assertThat(errors(record.toString())).isNotEmpty();
+    }
+
+    @Test
     void schemaRejectsAnUnknownEventType() {
         ObjectNode record = JSON.valueToTree(cartRecord());
         record.put("type", "wishlist");

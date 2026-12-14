@@ -70,6 +70,32 @@ class TracingTest {
     }
 
     @Test
+    void anEventWithoutValidTraceContextRunsWithoutSpan() {
+        assertThat(tracing.eventFromRequest(null, () -> "counted")).isEqualTo("counted");
+        assertThat(tracing.eventFromRequest("not-a-traceparent", () -> "counted")).isEqualTo("counted");
+
+        assertThat(exporter.getFinishedSpanItems()).isEmpty();
+    }
+
+    @Test
+    void anEventFromAnUnsampledRequestRecordsNothing() {
+        tracing.eventFromRequest("00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-00", () -> "counted");
+
+        assertThat(exporter.getFinishedSpanItems()).isEmpty();
+    }
+
+    @Test
+    void aFailedEventIsMarkedOnItsSpan() {
+        assertThatThrownBy(() -> tracing.eventFromRequest("00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01", () -> {
+            throw new IllegalStateException("throttled");
+        })).isInstanceOf(IllegalStateException.class);
+
+        SpanData span = exporter.getFinishedSpanItems().getFirst();
+        assertThat(span.getKind()).isEqualTo(SpanKind.CONSUMER);
+        assertThat(span.getStatus().getStatusCode()).isEqualTo(StatusCode.ERROR);
+    }
+
+    @Test
     void aFailureIsRecordedOnTheSpanAndRethrown() {
         System.setProperty(TRACE_HEADER_PROPERTY, SAMPLED_HEADER);
 

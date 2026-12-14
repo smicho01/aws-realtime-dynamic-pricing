@@ -8,16 +8,18 @@ import java.util.UUID;
  * other fields in the record are ignored, so the API can add fields without breaking this
  * function.
  *
- * @param eventId    client-generated id, the idempotency key
- * @param type       view, cart or order
- * @param productId  product the shopper interacted with, the partition key of the stream
- * @param receivedAt when the API received the event; selects the minute that is counted
+ * @param eventId     client-generated id, the idempotency key
+ * @param type        view, cart or order
+ * @param productId   product the shopper interacted with, the partition key of the stream
+ * @param receivedAt  when the API received the event; selects the minute that is counted
+ * @param traceparent W3C trace context of the API request, only when that request was traced
  */
 public record ShopperEventRecord(
         UUID eventId,
         EventType type,
         String productId,
-        Instant receivedAt
+        Instant receivedAt,
+        String traceparent
 ) {
 
     boolean isComplete() {

@@ -39,7 +39,8 @@ import java.util.Optional;
  *
  * <p>Clients and tracing are created once per execution environment, in the constructor. With
  * SnapStart this happens before the snapshot, so restored environments skip that work. Each batch
- * is one span in X-Ray, with its counts as attributes and a child span per DynamoDB call.
+ * is one span in X-Ray, with its counts as attributes and a child span per DynamoDB call. An event
+ * from a traced API request is counted inside a span of that request's trace instead.
  */
 public class DemandCounterHandler implements RequestHandler<KinesisEvent, StreamsEventResponse> {
 
@@ -108,7 +109,8 @@ public class DemandCounterHandler implements RequestHandler<KinesisEvent, Stream
             }
 
             try {
-                switch (demandCounter.count(shopperEvent.get())) {
+                ShopperEventRecord countable = shopperEvent.get();
+                switch (tracing.eventFromRequest(countable.traceparent(), () -> demandCounter.count(countable))) {
                     case COUNTED -> counted++;
                     case DUPLICATE -> duplicates++;
                 }

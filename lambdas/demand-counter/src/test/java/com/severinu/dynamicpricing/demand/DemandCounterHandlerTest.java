@@ -3,6 +3,7 @@ package com.severinu.dynamicpricing.demand;
 import com.amazonaws.services.lambda.runtime.events.KinesisEvent;
 import com.amazonaws.services.lambda.runtime.events.StreamsEventResponse;
 import io.opentelemetry.api.common.AttributeKey;
+import io.opentelemetry.api.trace.SpanKind;
 import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -54,6 +55,31 @@ class DemandCounterHandlerTest {
         assertThat(attributes.get(AttributeKey.longKey("batch.records"))).isEqualTo(2);
         assertThat(attributes.get(AttributeKey.longKey("batch.counted"))).isEqualTo(1);
         assertThat(attributes.get(AttributeKey.longKey("batch.skipped"))).isEqualTo(1);
+    }
+
+    @Test
+    void anEventFromATracedRequestIsCountedInThatRequestsTrace() {
+        given(dynamoDb.transactWriteItems(any(TransactWriteItemsRequest.class)))
+                .willReturn(TransactWriteItemsResponse.builder().build());
+        InMemorySpanExporter spans = InMemorySpanExporter.create();
+        DemandCounterHandler traced = new DemandCounterHandler(
+                new DemandCounter(dynamoDb, "demand", "processed-events", Clock.fixed(NOW, ZoneOffset.UTC)),
+                Tracing.exportingTo(spans, "np-demand-counter"));
+        String fromTracedRequest = event("view", "p-001", "2026-12-09T17:29:41Z")
+                .replace("}", ",\"traceparent\":\"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-03\"}");
+
+        traced.handleRequest(batch(
+                record("1", fromTracedRequest),
+                record("2", event("view", "p-002", "2026-12-09T17:29:41Z"))), null);
+
+        var finished = spans.getFinishedSpanItems();
+        assertThat(finished).extracting(span -> span.getName()).containsExactly("np-demand-counter", "np-demand-counter");
+        var countEvent = finished.getFirst();
+        assertThat(countEvent.getKind()).isEqualTo(SpanKind.CONSUMER);
+        assertThat(countEvent.getTraceId()).isEqualTo("0af7651916cd43dd8448eb211c80319c");
+        assertThat(countEvent.getParentSpanId()).isEqualTo("b7ad6b7169203331");
+        assertThat(countEvent.getLinks()).singleElement()
+                .satisfies(link -> assertThat(link.getSpanContext().getSpanId()).isEqualTo(finished.get(1).getSpanId()));
     }
 
     @Test

@@ -1,6 +1,13 @@
 package com.severinu.dynamicpricing.event;
 
 import com.severinu.dynamicpricing.config.KinesisProperties;
+import io.opentelemetry.api.OpenTelemetry;
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.api.trace.SpanKind;
+import io.opentelemetry.api.trace.Tracer;
+import io.opentelemetry.api.trace.propagation.W3CTraceContextPropagator;
+import io.opentelemetry.context.Context;
+import io.opentelemetry.context.Scope;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -14,6 +21,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -37,6 +45,8 @@ import java.util.stream.IntStream;
  *   <li>Records rejected inside a PutRecords call (typically throttling) are retried with
  *       exponential backoff and full jitter. Only the rejected records are resent, so
  *       accepted records are never duplicated by this class.</li>
+ *   <li>Publishing is a producer span. When the request is traced, every record carries that
+ *       span's W3C trace context, so the demand-counter can continue the same trace.</li>
  * </ul>
  */
 @Service
@@ -54,9 +64,12 @@ public class ShopperEventPublisher {
     private final String streamName;
     private final int maxRetries;
     private final Duration retryBaseDelay;
+    private final Tracer tracer;
 
-    public ShopperEventPublisher(KinesisClient kinesisClient, JsonMapper jsonMapper, KinesisProperties properties) {
+    public ShopperEventPublisher(KinesisClient kinesisClient, JsonMapper jsonMapper, KinesisProperties properties,
+                                 OpenTelemetry openTelemetry) {
         this.kinesisClient = kinesisClient;
+        this.tracer = openTelemetry.getTracer("com.severinu.dynamicpricing");
         this.jsonMapper = jsonMapper;
         this.streamName = properties.streamName();
         this.maxRetries = properties.maxRetries();
@@ -64,6 +77,27 @@ public class ShopperEventPublisher {
     }
 
     public BatchPublishResult publishAll(List<ShopperEventRecord> records) {
+        Span span = tracer.spanBuilder(streamName + " publish").setSpanKind(SpanKind.PRODUCER).startSpan();
+        try (Scope ignored = span.makeCurrent()) {
+            span.setAttribute("messaging.system", "aws_kinesis");
+            span.setAttribute("messaging.batch.message_count", records.size());
+            return publishInChunks(withTraceContext(records, span));
+        } finally {
+            span.end();
+        }
+    }
+
+    private static List<ShopperEventRecord> withTraceContext(List<ShopperEventRecord> records, Span span) {
+        if (!span.getSpanContext().isSampled()) {
+            return records;
+        }
+        var carrier = new HashMap<String, String>();
+        W3CTraceContextPropagator.getInstance().inject(Context.current(), carrier, HashMap::put);
+        String traceparent = carrier.get("traceparent");
+        return records.stream().map(record -> record.withTraceparent(traceparent)).toList();
+    }
+
+    private BatchPublishResult publishInChunks(List<ShopperEventRecord> records) {
         int failed = 0;
         int retried = 0;
         for (int start = 0; start < records.size(); start += MAX_RECORDS_PER_PUT) {

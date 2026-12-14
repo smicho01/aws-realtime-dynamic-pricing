@@ -719,6 +719,20 @@ aws xray get-trace-summaries \
   --query "TraceSummaries[].[Id, Duration, Http.HttpURL, Http.HttpStatus]" --output table
 ```
 
+### Requests whose events were counted in the same trace
+
+```bash
+aws xray get-trace-summaries \
+  --start-time "$(( $(date +%s) - 600 ))" \
+  --end-time "$(date +%s)" \
+  --filter-expression 'service("realtime-dynamic-pricing-'"$ENV"'-api") AND service("realtime-dynamic-pricing-'"$ENV"'-demand-counter")' \
+  --query "TraceSummaries[].[Id, Duration]" --output table
+```
+
+Open one with `batch-get-traces` (above) or in the console: the timeline shows `http post /events`,
+the publish span, `Kinesis.PutRecords` and, a moment later, the demand-counter with its DynamoDB
+transaction.
+
 ### Check the CloudWatch agent on the API instance
 
 ```bash

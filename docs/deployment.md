@@ -525,8 +525,24 @@ The functions use the OpenTelemetry SDK directly:
 - **New instance needed**: the agent is installed by user data, which runs only on first boot.
   An instance created before step 21f gets it after `./scripts/destroy.sh np` and a new deploy.
 
-API, stream and functions are separate traces for now; step 21g carries the trace context through
-the Kinesis records so a `POST /events` and the batch that counts it form one trace.
+### From request to counted event
+
+A `POST /events` and the counting of its events form **one trace**, although a stream sits between
+them and the demand-counter is invoked later, in its own invocation:
+
+- The API publishes inside a producer span (`<stream> publish`). When the request is traced, every
+  record gets an optional `traceparent` field: the W3C trace context of that span (see
+  [shopper-event.v1.schema.json](api/events/shopper-event.v1.schema.json)). Untraced requests add
+  nothing, so 80 % of records in `np` and 95 % in `pr` stay as they were.
+- The demand-counter counts such an event inside a consumer span whose parent is the API's
+  publish span, so its DynamoDB transaction appears under the request in X-Ray. A span link points
+  to the invocation span of the batch. Events without the field are counted as before, under the
+  invocation span.
+- The data lake ignores the field: the Glue table does not list it and the JSON SerDe skips
+  unknown fields.
+
+A trace id is not a secret: it only lets someone who can already read X-Ray find a trace. Only the
+API can write to the stream (IAM), so nobody outside can plant a trace context there.
 
 ## Destroy
 
