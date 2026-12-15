@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en-GB">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Realtime Dynamic Pricing on AWS</title>
+<style>
+*{box-sizing:border-box}
+body{background:#08121f;color:#eef6ff;font:17px/1.55 system-ui;margin:0 auto;padding:6vh 5vw;max-width:860px}
+small{font:13px monospace;color:#6ee4cf;letter-spacing:2px}
+h1{margin:8px 0 12px;font-size:clamp(26px,4vw,40px)}
+p{color:#bdd0e4}
+a{color:#7aefda}
+ul{list-style:none;padding:0;display:grid;gap:12px;margin:28px 0}
+li a{display:block;background:#102137;border:1px solid #36506c;border-radius:12px;padding:16px 18px;text-decoration:none;color:#eef6ff}
+li a:hover,li a:focus-visible{border-color:#7aefda;outline:none}
+li span{display:block;color:#a2bcd2;font-size:15px;margin-top:4px}
+img{width:100%;border-radius:12px;border:1px solid #36506c;background:#fff}
+footer{margin-top:32px;font-size:14px;color:#8aa3ba}
+</style>
+<small>AWS · PORTFOLIO PROJECT</small>
+<h1>Realtime Dynamic Pricing</h1>
+<p>Shopper events stream into AWS, demand is counted per product and minute, and a scheduled job
+sets a new price every minute within guardrails. Fake demand is held back, every change is
+explained, and the whole flow is secured with OAuth2 tokens and HTTPS.</p>
+<ul>
+  <li><a href="demo-animation/pricing-demo-animation.html">Animated walk-through<span>An order surge, a bot attack that moves nothing, a quiet period and the analytics path, step by step.</span></a></li>
+  <li><a href="https://github.com/smicho01/aws-realtime-dynamic-pricing">Source code on GitHub<span>README, architecture, decisions (ADRs), how-to recipes and tests.</span></a></li>
+</ul>
+<img src="diagrams/architecture-current.png" alt="Architecture of the current build: API behind an HTTPS load balancer, Kinesis, Lambda, DynamoDB, EventBridge, Firehose, S3 and Athena">
+<footer>Built step by step with CloudFormation, Java 21, Spring Boot and Python.</footer>
+</html>

@@ -649,7 +649,7 @@ Sub-steps:
   to a shop" in `docs/deployment.md`. 23b3: the animated walk-through
   (`docs/demo-animation/`) matches the code (scoring happens in pricing, HTTPS through the load
   balancer), gains a bot attack scenario, keyboard control and reduced motion, and is served by
-  GitHub Pages from `docs/` (`docs/.nojekyll`: files served as they are).
+  GitHub Pages from `docs/` (`docs/.nojekyll`: files served as they are). `docs/index.html` is the landing page of the site.
 - **23c Rate limiting.** Per IP at the edge (AWS WAF rate-based rule and AWS managed rules)
   and per client in the API (keyed by the token's client id, `429` with `Retry-After`).
   ADR 0017.
