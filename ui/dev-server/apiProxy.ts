@@ -31,12 +31,20 @@ export function apiProxySettingsFromEnvironment(env: NodeJS.ProcessEnv): ApiProx
   if (!API_URL || !COGNITO_TOKEN_URL || !COGNITO_CLIENT_ID || !COGNITO_CLIENT_SECRET) {
     return undefined;
   }
+  if (!isSafeApiUrl(API_URL)) {
+    throw new Error('API_URL must start with https:// (plain http only for localhost): the proxy adds an access token to every call.');
+  }
   return {
     apiUrl: API_URL.replace(/\/+$/, ''),
     tokenUrl: COGNITO_TOKEN_URL,
     clientId: COGNITO_CLIENT_ID,
     clientSecret: COGNITO_CLIENT_SECRET,
   };
+}
+
+function isSafeApiUrl(apiUrl: string): boolean {
+  const { protocol, hostname } = new URL(apiUrl);
+  return protocol === 'https:' || (protocol === 'http:' && (hostname === 'localhost' || hostname === '127.0.0.1'));
 }
 
 export function apiProxy(settings: ApiProxySettings | undefined): Plugin {

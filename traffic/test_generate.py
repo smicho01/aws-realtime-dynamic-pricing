@@ -72,6 +72,14 @@ class BotTest(unittest.TestCase):
         with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
             generate.parse_args(["--dry-run", "--bot-rotate-sessions"])
 
+    def test_plain_http_api_url_is_refused(self):
+        with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
+            generate.parse_args(["--api-url", "http://api.np.example.com"])
+
+    def test_https_and_local_http_api_urls_are_accepted(self):
+        for url in ("https://api.np.example.com", "http://localhost:8080", "http://127.0.0.1:8080"):
+            self.assertEqual(url, generate.parse_args(["--api-url", url]).api_url)
+
     def test_bot_rate_must_be_positive(self):
         with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
             generate.parse_args(["--dry-run", "--bot-product", "p-019", "--bot-rate", "0"])

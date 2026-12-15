@@ -97,8 +97,11 @@ deploy_stack() {
   local stack="$1" template="$2" protected="$3" environment_tag="$4"
   shift 4
   local parameters=()
+  local value
   for pair in "$@"; do
-    parameters+=("ParameterKey=${pair%%=*},ParameterValue=${pair#*=}")
+    # A comma inside a value (a list parameter) must be escaped in the CLI shorthand syntax.
+    value=$(printf '%s' "${pair#*=}" | sed 's/,/\\,/g')
+    parameters+=("ParameterKey=${pair%%=*},ParameterValue=${value}")
   done
 
   local status change_set_type
@@ -216,6 +219,7 @@ deploy_stack "$BOOTSTRAP_STACK" infra/bootstrap.yaml false shared \
 
 ARTIFACTS_BUCKET=$(stack_output "$BOOTSTRAP_STACK" ArtifactsBucketName)
 ALERTS_TOPIC_ARN=$(stack_output "$BOOTSTRAP_STACK" AlertsTopicArn)
+DNS_ZONE_ID=$(stack_output "$BOOTSTRAP_STACK" DnsZoneId)
 TEMPLATE_BUCKET="$ARTIFACTS_BUCKET"
 
 # One build from the repository root builds every module in the right order: pricing-core
@@ -283,7 +287,15 @@ if [[ -z "$PROBE_SUBNET_ID" || "$PROBE_SUBNET_ID" == "None" ]]; then
   exit 1
 fi
 
-# The API is reachable only from one address. API_ALLOWED_CIDR overrides the
+# The load balancer needs subnets in at least two availability zones and one in the zone of the
+# API instance, so it gets the default subnet of every zone.
+LOAD_BALANCER_SUBNET_IDS=$(aws ec2 describe-subnets \
+  --filters Name=default-for-az,Values=true \
+  --region "$REGION" \
+  --query "join(',', sort_by(Subnets, &AvailabilityZone)[].SubnetId)" \
+  --output text)
+
+# The API load balancer is reachable only from one address. API_ALLOWED_CIDR overrides the
 # detected public IP, so the address never has to be stored in the repository.
 if [[ -n "${API_ALLOWED_CIDR:-}" ]]; then
   ALLOWED_CIDR="$API_ALLOWED_CIDR"
@@ -315,6 +327,9 @@ MAIN_PARAMETERS+=(
   "AlertsTopicArn=${ALERTS_TOPIC_ARN}"
   "ApiProbeCodeKey=${API_PROBE_KEY}"
   "ProbeSubnetId=${PROBE_SUBNET_ID}"
+  "LoadBalancerSubnetIds=${LOAD_BALANCER_SUBNET_IDS}"
+  "DnsZoneId=${DNS_ZONE_ID}"
+  "DnsZoneName=${DNS_ZONE_NAME}"
 )
 
 # Instance id before the deploy. Empty when the instance does not exist yet.

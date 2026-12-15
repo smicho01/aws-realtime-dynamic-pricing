@@ -77,6 +77,9 @@ reason, so a SQL query can answer "why did this product cost 12 % more at 14:32?
                  |      /products/{id}/demand, /products/{id}/price-history
                  |  POST /events  (view / cart / order)
                  v
+     https://api.<env>.<zone>   Route 53 -> Application Load Balancer (TLS, ACM certificate)
+                 |  HTTP inside the VPC, port 8080 open only to the load balancer
+                 v
      +-----------------------+   PutRecords (key=productId)   +--------------------------+
      |   Spring Boot API     | -----------------------------> |   Kinesis Data Stream    |
      |   (EC2 or local)      |                                +------------+-------------+
@@ -99,6 +102,9 @@ reason, so a SQL query can answer "why did this product cost 12 % more at 14:32?
 Every call to the API carries a short-lived JWT access token of the caller's own Cognito app
 client (OAuth2 client credentials), with scopes per endpoint group; no secret or token ever
 reaches a browser ([ADR 0012](docs/adr/0012-api-authentication-with-cognito-client-credentials.md)).
+The API is served only over HTTPS on the project's own domain; the TLS private key is held by
+AWS Certificate Manager and never touches a machine we run
+([ADR 0016](docs/adr/0016-https-with-acm-and-a-load-balancer.md)).
 
 Pricing runs on a schedule rather than on the stream: when interest falls there are no events,
 and a stream-triggered function would never run to bring the price back down.
@@ -107,7 +113,7 @@ and a stream-triggered function would never run to bring the price back down.
 
 - Java 21, Spring Boot, AWS SDK for Java v2 (API and Lambdas)
 - Python 3 (traffic generator)
-- AWS: Kinesis Data Streams, Lambda, DynamoDB, SQS, Amazon Data Firehose, S3, Glue, Athena, EC2, SSM, Cognito
+- AWS: Kinesis Data Streams, Lambda, DynamoDB, SQS, Amazon Data Firehose, S3, Glue, Athena, EC2, SSM, Cognito, Elastic Load Balancing, Certificate Manager, Route 53
 - Spring Security OAuth2 resource server (JWT), React + Vite demo UI
 - CloudFormation, deployed with bash scripts that show a Terraform-style plan before applying
 - JUnit 5, Testcontainers, LocalStack

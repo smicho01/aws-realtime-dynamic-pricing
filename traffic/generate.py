@@ -271,6 +271,13 @@ def print_minute(minute_start: datetime, stats: MinuteStats, watched: str | None
     print(line, flush=True)
 
 
+def is_safe_api_url(url: str) -> bool:
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme == "https":
+        return True
+    return parsed.scheme == "http" and parsed.hostname in ("localhost", "127.0.0.1")
+
+
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Simulate shoppers against the Dynamic Pricing API.")
     parser.add_argument("--api-url", default=os.environ.get("API_URL"),
@@ -288,6 +295,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if not args.api_url and not args.dry_run:
         parser.error("--api-url is required (or export API_URL)")
+    if args.api_url and not is_safe_api_url(args.api_url):
+        parser.error("--api-url must start with https:// (plain http only for localhost): "
+                     "the access token must never travel unencrypted")
     if args.sessions_per_minute < 1:
         parser.error("--sessions-per-minute must be at least 1")
     if not 0 <= args.hot_share <= 1:

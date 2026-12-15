@@ -1,3 +1,8 @@
+server:
+  # Behind the load balancer: X-Forwarded-For and X-Forwarded-Proto give the real client address
+  # and https. Tomcat trusts them only from private addresses (the load balancer in the VPC).
+  forward-headers-strategy: native
+
 spring:
   application:
     name: dynamic-pricing-api

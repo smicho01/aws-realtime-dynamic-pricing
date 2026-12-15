@@ -175,8 +175,15 @@ Every environment runs the API on its own EC2 instance:
   `/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64`. When AWS publishes
   a new image, the next plan shows `REPLACE ApiInstance`; the instance holds no data, so
   replacing it is safe.
-- **Network**: default VPC with a public IP. The security group allows only TCP 8080 from
-  the detected address. No port 22.
+- **Network**: default VPC. The instance keeps a public IP for its own outbound calls (AWS
+  APIs, packages) but accepts nothing from the internet: its security group opens TCP 8080 only
+  to the load balancer and the probe. No port 22.
+- **HTTPS**: clients call `https://api.<environment>.<zone>` (stack output `ApiUrl`). An
+  Application Load Balancer terminates TLS with an ACM certificate and forwards to the instance
+  on 8080; its security group accepts 443 only from the detected address (`API_ALLOWED_CIDR`
+  overrides it). Port 80 is closed. The certificate is validated through a record in the DNS
+  zone, so a first deploy waits a minute or two for it. Target health:
+  `aws elbv2 describe-target-health` with the target group of the stack. See ADR 0016.
 - **Instance metadata**: IMDSv2 only (`HttpTokens: required`, hop limit 1). The role
   credentials can be read only with a session token from a PUT request, so a bug that makes
   the API fetch a URL cannot leak them. Changing it does not restart the instance.
@@ -393,8 +400,8 @@ More queries: [commands reference](commands.md#data-lake).
 
 `api-probe` is a small Java Lambda that checks the running API the way a monitor would. It runs
 inside the default VPC, next to the API instance, and calls the API on its private address. That
-keeps port 8080 closed to the internet: the API security group admits your address
-(`ApiAllowedCidr`) and the probe's security group, nothing else. The probe's own security group
+keeps port 8080 closed to the internet: the API security group admits the load balancer's and
+the probe's security groups, nothing else. The probe's own security group
 allows outbound connections to the API port only.
 
 - **Health** (every 5 minutes, EventBridge Scheduler): `GET /actuator/health`, the one endpoint
@@ -645,9 +652,11 @@ The bootstrap stack stays between sessions. It costs close to nothing.
 - Bootstrap: the artifacts bucket holds the jars, tens of MB (cents per month); the first two
   budgets in an account are free. The DNS hosted zone costs 0.50 USD a month plus
   0.40 USD per million DNS queries; the domain itself is paid at your registrar.
-- Environment stack: two resources are charged per hour while they exist, traffic or not:
-  the EC2 `t3.small` instance and the Kinesis shard, each roughly 0.02 USD per hour (check the
-  EC2 and Kinesis pricing pages). An idle on-demand DynamoDB table costs only storage
+- Environment stack: three resources are charged per hour while they exist, traffic or not:
+  the EC2 `t3.small` instance and the Kinesis shard, each roughly 0.02 USD per hour, and the
+  load balancer, roughly 0.025 USD per hour plus 0.005 USD per hour for each of its two public
+  IPv4 addresses (check the EC2, Kinesis and Elastic Load Balancing pricing pages). The ACM
+  certificate is free. An idle on-demand DynamoDB table costs only storage
   (cents for 30 items).
   Point-in-time recovery, enabled only for `pr`, is charged per GB of table size.
 - Pay per use, cents at demo traffic: Lambda invocations and duration (within the free tier;

@@ -1033,8 +1033,8 @@ range breaks existing clients and needs a new major contract version (`OpenApiCo
 ## API on EC2
 
 The API runs on an EC2 instance (Amazon Linux 2023, Java 21) as the systemd service
-`dynamic-pricing-api`, under the unprivileged user `pricingapi`. Port 8080 is open only to the
-address detected by `deploy.sh`. There is no SSH: shell access and commands go through
+`dynamic-pricing-api`, under the unprivileged user `pricingapi`. Clients reach it through the
+HTTPS load balancer; port 8080 is open only to the load balancer and the probe. There is no SSH: shell access and commands go through
 AWS Systems Manager (SSM).
 
 ```bash

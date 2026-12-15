@@ -182,12 +182,14 @@ tell which fields it may expect.
 | Products | Demo seed, 30 products | The shop's import |
 | Traffic | Traffic generator, demo UI, `send-events.sh` | The real shop |
 | Pricing mode | `demo`: 1 minute cooldown, 10 % steps | `standard`: 10 minutes, 5 % (a CloudFormation rule refuses `demo`) |
-| Access | Cognito access token; the API also answers only the deployer's IP | Cognito access token of the shop's app client |
+| Address | `https://api.np.<zone>` (stack output `ApiUrl`) | `https://api.pr.<zone>` |
+| Access | Cognito access token; the load balancer also answers only the deployer's IP | Cognito access token of the shop's app client; the load balancer admits the shop's address range |
 | Browser access (CORS) | Configured for `http://localhost:5173`, unused: the demo UI goes through its dev server | Placeholder; browsers do not call the API directly |
 
 ## Checklist for a new shop
 
-1. Get an app client (client id and secret) and keep the secret in the backend only.
+1. Get an app client (client id and secret) and keep the secret in the backend only. Call the
+   API only over `https://`; plain HTTP is not served.
 2. Map your product ids to the catalogue and import the products (base price, stock).
 3. Send `view`, `cart` and `order` at the moments in the table above, with a new UUID per event
    and an anonymous session id.

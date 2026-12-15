@@ -634,10 +634,15 @@ Sub-steps:
 
 - **23a Domain and DNS zone.** Route 53 public hosted zone for a subdomain of the owner's
   domain in the bootstrap stack (`DNS_ZONE_NAME`), NS delegation at the registrar,
-  `scripts/check-dns.sh`.
+  `scripts/check-dns.sh`. **Done.** Verified 2026-12-15: zone created by deploy, four NS
+  records at the registrar, `check-dns.sh` reports the delegation from a public resolver.
 - **23b TLS in front of the API.** ACM certificate per environment (DNS validated in the
   zone), load balancer with HTTPS only, the instance reachable only from it, alias record
-  `api.<env>.<zone>`, every client switched to `https://`. ADR 0016.
+  `api.<env>.<zone>`, every client switched to `https://`. ADR 0016. Built: certificate,
+  load balancer with the recommended TLS 1.3/1.2 policy and no port 80, instance open only to
+  the load balancer and the probe, alias record, `ApiUrl` output now `https://`, traffic
+  generator and UI proxy refuse plain `http://` except for localhost, API trusts forwarded
+  headers from private addresses only.
 - **23c Rate limiting.** Per IP at the edge (AWS WAF rate-based rule and AWS managed rules)
   and per client in the API (keyed by the token's client id, `429` with `Retry-After`).
   ADR 0017.

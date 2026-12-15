@@ -1,6 +1,6 @@
 # 0005. API on EC2, managed through Systems Manager
 
-Status: Accepted, 2026-12-08
+Status: Accepted, 2026-12-08. Network access amended by 0016 (HTTPS through a load balancer).
 
 ## Context
 
