@@ -1034,8 +1034,8 @@ range breaks existing clients and needs a new major contract version (`OpenApiCo
 
 The API runs on an EC2 instance (Amazon Linux 2023, Java 21) as the systemd service
 `dynamic-pricing-api`, under the unprivileged user `pricingapi`. Clients reach it through the
-HTTPS load balancer; port 8080 is open only to the load balancer and the probe. There is no SSH: shell access and commands go through
-AWS Systems Manager (SSM).
+HTTPS load balancer; port 8080 is open only to the load balancer and the probe. There is no
+SSH: shell access and commands go through AWS Systems Manager (SSM).
 
 ```bash
 export API_URL=$(aws cloudformation describe-stacks --stack-name "$STACK" \
@@ -1064,6 +1064,23 @@ can draw it as is. `minutes` is 1 to 120 (default 60), because the demand table 
 first. `hours` is 1 to 168 (default 24), because the price-history table keeps 7 days.
 
 For the IntelliJ HTTP client run `./scripts/http-client-env.sh np` and pick the environment `np`.
+
+### Check HTTPS and who may connect
+
+```bash
+./scripts/check-tls.sh "$ENV"
+```
+
+Health over HTTPS, the ACM certificate, TLS 1.1 refused and 1.2/1.3 accepted, nothing on plain
+HTTP (port 80 of the hostname, port 8080 of the instance), and the address range the load
+balancer admits. Run it from an admitted address. By hand:
+
+```bash
+HOST=${API_URL#https://}
+echo | openssl s_client -connect "$HOST:443" -servername "$HOST" 2>/dev/null \
+  | openssl x509 -noout -subject -issuer -enddate
+curl -sv -o /dev/null "$API_URL/actuator/health" 2>&1 | grep "SSL connection"
+```
 
 ### Check CORS (browser access)
 

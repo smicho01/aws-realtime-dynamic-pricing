@@ -14,6 +14,7 @@ and change nothing until you approve it.
 - [Deploy](#deploy)
 - [Seed the product catalogue](#seed-the-product-catalogue)
 - [API on EC2](#api-on-ec2)
+- [Opening the API to a shop](#opening-the-api-to-a-shop)
 - [Demand counter Lambda](#demand-counter-lambda)
 - [Pricing Lambda](#pricing-lambda)
 - [Data lake](#data-lake)
@@ -58,7 +59,9 @@ The rest of the domain, its website and email stay where they are.
    export DNS_ZONE_NAME=pricing.example.com
    ```
 
-2. Deploy once (`./scripts/deploy.sh np`): the bootstrap stack creates the zone.
+2. Deploy once (`./scripts/deploy.sh np`): the bootstrap stack creates the zone. Answer `no`
+   at the environment stack the first time: its certificate is validated through the zone, so
+   it can only be issued after step 5.
 3. `./scripts/check-dns.sh` prints the zone's four name servers.
 4. At your registrar add four `NS` records with the host set to the subdomain part (`pricing`
    for `pricing.example.com`), one per name server. In GoDaddy: Domain, DNS, Add new record,
@@ -208,8 +211,9 @@ Every environment runs the API on its own EC2 instance:
 - **Code updates**: user data does not run again, so `deploy.sh` restarts the service through
   SSM Run Command after uploading a new jar. The restart causes a few seconds of downtime;
   zero-downtime deployments would need several instances behind a load balancer.
-- **Your IP changed** (other network, router restart): run `./scripts/deploy.sh np` again.
-  The plan shows `~ update ApiSecurityGroup` with the new address.
+- **Your IP changed** (other network, router restart): calls end in a timeout. Run
+  `./scripts/deploy.sh np` again; the plan shows `~ update LoadBalancerSecurityGroup` with the
+  new address.
 
 - **Authentication**: every call except health needs a Cognito access token (ADR 0012). The
   pool is part of the environment stack, so a recreated environment has new app clients and
@@ -218,6 +222,46 @@ Every environment runs the API on its own EC2 instance:
 
 Commands for calling the API, opening a shell and reading logs:
 [commands reference](commands.md#api-on-ec2).
+
+`./scripts/check-tls.sh np` checks the exposure after a deploy: health over HTTPS, the ACM
+certificate, TLS versions, no plain HTTP on the hostname or the instance, and the address range
+the load balancer admits.
+
+## Opening the API to a shop
+
+Two independent gates decide who can use the API:
+
+1. **Network**: the load balancer's security group admits port 443 from one address range,
+   `ApiAllowedCidr`. Anyone else gets a timeout before TLS starts.
+2. **Identity**: every call needs an access token of a Cognito app client with the right scope
+   (see [security.md](security.md)).
+
+By default `deploy.sh` admits only the public address of the machine that deploys (`/32`).
+To admit a shop, set `API_ALLOWED_CIDR` on the deploy command. It is read from the shell, not
+from a file, so a shop's addresses never land in the public repository:
+
+```bash
+API_ALLOWED_CIDR=203.0.113.0/24 ./scripts/deploy.sh pr
+```
+
+The plan shows `~ update LoadBalancerSecurityGroup`, an in-place change without downtime. Run
+the same command with the same value on every later deploy of that environment: a deploy
+without it falls back to your own address and locks the shop out.
+
+- **Which range**: the outbound addresses of the shop's backend servers (its NAT gateway or
+  egress IPs), as narrow as the shop can give. Browsers never call the API directly (see
+  [integration.md](integration.md)), so shoppers' addresses do not matter.
+- **The whole internet** (`0.0.0.0/0`): only when the shop cannot give fixed addresses, and only
+  with the web firewall in front of the load balancer (rate limit per address and AWS managed
+  rules, step 23c). Authentication still applies to every call.
+- **One range only** today: the parameter holds a single CIDR block. A shop with several
+  ranges needs either a wider block that covers them or a change to the template.
+- **Check who is admitted**: `./scripts/check-tls.sh pr` prints the admitted range in its last
+  section; run it from an admitted address.
+- **Take access away**: deploy again without `API_ALLOWED_CIDR` (back to your own address), or
+  delete the shop's app client so its tokens stop being issued.
+
+Step by step, from a shop's request to its first call: [how-to.md](how-to.md#connect-a-shop).
 
 ## Demand counter Lambda
 
@@ -640,6 +684,7 @@ The project is not meant to run around the clock. To pay only for the hours you 
 ```bash
 ./scripts/deploy.sh np                    # start of the session
 ./scripts/check-auth.sh np                # optional: tokens and API authentication
+./scripts/check-tls.sh np                 # optional: HTTPS, certificate, who may connect
 ./scripts/generate-traffic.sh np          # traffic, and/or
 ./scripts/run-ui.sh np                    # the demo UI on http://localhost:5173
 ./scripts/destroy.sh np                   # end of the session

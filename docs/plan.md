@@ -642,7 +642,11 @@ Sub-steps:
   load balancer with the recommended TLS 1.3/1.2 policy and no port 80, instance open only to
   the load balancer and the probe, alias record, `ApiUrl` output now `https://`, traffic
   generator and UI proxy refuse plain `http://` except for localhost, API trusts forwarded
-  headers from private addresses only.
+  headers from private addresses only. **Done.** Verified on `np` 2026-12-15: ACM certificate
+  served, TLS 1.1 refused, 1.2 accepted, 1.3 negotiated by default, no answer on port 80 or on
+  the instance's 8080, `check-auth.sh` and all 16 security probe attempts blocked. Follow-up
+  23b2: `scripts/check-tls.sh`, `docs/how-to.md` (recipes for common jobs) and "Opening the API
+  to a shop" in `docs/deployment.md`.
 - **23c Rate limiting.** Per IP at the edge (AWS WAF rate-based rule and AWS managed rules)
   and per client in the API (keyed by the token's client id, `429` with `Retry-After`).
   ADR 0017.

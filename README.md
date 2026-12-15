@@ -128,7 +128,7 @@ traffic/        Traffic generator simulating shoppers
 ui/             Demo shop UI (React, Vite) with a token-adding dev proxy
 infra/          CloudFormation templates, environment map, seed data
 scripts/        Deploy, destroy and helper scripts (bash 3.2 compatible)
-docs/           Build plan, deployment guide, command reference, ADRs
+docs/           Build plan, how-to recipes, deployment guide, command reference, ADRs
 ```
 
 ## Quick start
@@ -153,6 +153,7 @@ Details in [docs/deployment.md](docs/deployment.md).
 ## Documentation
 
 - [docs/plan.md](docs/plan.md): step-by-step build plan
+- [docs/how-to.md](docs/how-to.md): recipes for common jobs (set up, working session, checks, demo, connect a shop, remove everything)
 - [docs/deployment.md](docs/deployment.md): environments, deploy, destroy, costs
 - [docs/commands.md](docs/commands.md): command reference
 - [docs/api/openapi.yaml](docs/api/openapi.yaml): API contract (OpenAPI 3.1), also served at `/v3/api-docs` and `/swagger-ui.html` (not in pr)
