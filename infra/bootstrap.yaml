@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: "2010-09-09"
-Description: Realtime Dynamic Pricing bootstrap - shared artifacts bucket, a monthly cost alert and the alerts topic. Shared by all environments.
+Description: Realtime Dynamic Pricing bootstrap - shared artifacts bucket, a monthly cost alert, the alerts topic and the DNS zone. Shared by all environments.
 
 Parameters:
   BudgetAlertEmail:
@@ -17,6 +17,11 @@ Parameters:
     AllowedPattern: "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"
     ConstraintDescription: A valid email address.
     Description: Receives the CloudWatch alarms of every environment. Passed by deploy.sh from ALERT_EMAIL (or BUDGET_ALERT_EMAIL), never stored in the repository.
+  DnsZoneName:
+    Type: String
+    AllowedPattern: "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$"
+    ConstraintDescription: A lower-case DNS name without a trailing dot, for example pricing.example.com.
+    Description: Public DNS zone of the project, usually a subdomain of a domain you own. Environment hostnames and their TLS certificates live under it. Passed by deploy.sh from DNS_ZONE_NAME.
 
 Resources:
 
@@ -111,6 +116,18 @@ Resources:
       Protocol: email
       Endpoint: !Ref AlertEmail
 
+  # Public DNS zone for the API hostnames of every environment. It is shared and long-lived
+  # because the domain's registrar points at its four name servers once (NS delegation): a
+  # zone recreated with every environment would get new name servers and break that link.
+  # Environment stacks add their own records (API alias, certificate validation) and remove
+  # them on destroy, so nothing environment-specific stays here. 0.50 USD a month.
+  DnsZone:
+    Type: AWS::Route53::HostedZone
+    Properties:
+      Name: !Ref DnsZoneName
+      HostedZoneConfig:
+        Comment: Realtime Dynamic Pricing - API hostnames of all environments
+
 Outputs:
   ArtifactsBucketName:
     Value: !Ref ArtifactsBucket
@@ -118,3 +135,9 @@ Outputs:
     Value: realtime-dynamic-pricing-monthly
   AlertsTopicArn:
     Value: !Ref AlertsTopic
+  DnsZoneId:
+    Value: !Ref DnsZone
+  DnsZoneName:
+    Value: !Ref DnsZoneName
+  DnsZoneNameServers:
+    Value: !Join [",", !GetAtt DnsZone.NameServers]

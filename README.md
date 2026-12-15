@@ -129,8 +129,10 @@ docs/           Build plan, deployment guide, command reference, ADRs
 
 ```bash
 export BUDGET_ALERT_EMAIL=you@example.com   # monthly cost alert, kept out of the repository
+export DNS_ZONE_NAME=pricing.example.com    # DNS zone for the API hostname (docs/deployment.md)
 ./scripts/check.sh                          # build, all tests and lint before a push
 ./scripts/deploy.sh np                      # plan, approve with "yes", apply
+./scripts/check-dns.sh                      # once: NS records to add at your registrar
 ./scripts/check-auth.sh np                  # tokens and API authentication end to end
 ./scripts/generate-traffic.sh np --hot-product p-007   # simulated shoppers
 ./scripts/generate-traffic.sh np --bot-product p-019 --bot-rotate-sessions   # a bot: price held, alarm email

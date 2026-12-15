@@ -14,6 +14,8 @@
 #
 # Requires BUDGET_ALERT_EMAIL in the environment: the bootstrap stack creates a monthly
 # cost budget that emails this address. Keeping it out of the repository keeps it private.
+# Requires DNS_ZONE_NAME: the public DNS zone (bootstrap stack) for the API hostnames, for
+# example pricing.example.com. See docs/deployment.md, "Domain and DNS zone".
 # API_ALLOWED_CIDR optionally overrides the address allowed to call the API.
 # PRICING_MODE optionally overrides the pricing mode of environments.json (standard or demo);
 # the stack refuses demo for pr.
@@ -199,11 +201,18 @@ if [[ -z "${BUDGET_ALERT_EMAIL:-}" ]]; then
   exit 1
 fi
 
+if [[ -z "${DNS_ZONE_NAME:-}" ]]; then
+  error "DNS_ZONE_NAME is not set. The bootstrap stack needs it for the DNS zone of the API."
+  error "Example: export DNS_ZONE_NAME=pricing.example.com (see docs/deployment.md)"
+  exit 1
+fi
+
 info "Environment: ${ENVIRONMENT} (protected: ${PROTECTED})"
 
 deploy_stack "$BOOTSTRAP_STACK" infra/bootstrap.yaml false shared \
   "BudgetAlertEmail=${BUDGET_ALERT_EMAIL}" \
-  "AlertEmail=${ALERT_EMAIL:-$BUDGET_ALERT_EMAIL}"
+  "AlertEmail=${ALERT_EMAIL:-$BUDGET_ALERT_EMAIL}" \
+  "DnsZoneName=${DNS_ZONE_NAME}"
 
 ARTIFACTS_BUCKET=$(stack_output "$BOOTSTRAP_STACK" ArtifactsBucketName)
 ALERTS_TOPIC_ARN=$(stack_output "$BOOTSTRAP_STACK" AlertsTopicArn)

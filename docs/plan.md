@@ -625,6 +625,28 @@ Spring filter keyed by the token's client id, free, or an AWS WAF rate-based rul
 
 **Verify:** a fresh clone, following only `docs/deployment.md`, gets to a working `np`.
 
+**Decision (2026-12-15):** the API must be ready for a real shop, not only a demo, so TLS is
+terminated by AWS with a certificate whose private key never leaves AWS Certificate Manager,
+on a hostname under a domain the owner controls. A self-signed certificate on the instance was
+rejected (the key would sit on EC2, and every shop would have to pin it).
+
+Sub-steps:
+
+- **23a Domain and DNS zone.** Route 53 public hosted zone for a subdomain of the owner's
+  domain in the bootstrap stack (`DNS_ZONE_NAME`), NS delegation at the registrar,
+  `scripts/check-dns.sh`.
+- **23b TLS in front of the API.** ACM certificate per environment (DNS validated in the
+  zone), load balancer with HTTPS only, the instance reachable only from it, alias record
+  `api.<env>.<zone>`, every client switched to `https://`. ADR 0016.
+- **23c Rate limiting.** Per IP at the edge (AWS WAF rate-based rule and AWS managed rules)
+  and per client in the API (keyed by the token's client id, `429` with `Retry-After`).
+  ADR 0017.
+- **23d `pr` once.** Deploy `pr`, show the protected flow (TLS, auth, limits, alarms),
+  destroy.
+- **23e Fresh clone and final docs.** Follow `docs/deployment.md` from a clean clone, final
+  README, ADR review, diagram.
+- **23f Tag `v1.0`** and a GitHub release.
+
 ---
 
 ## Phase H (v1.1): AI anomaly detection on AWS

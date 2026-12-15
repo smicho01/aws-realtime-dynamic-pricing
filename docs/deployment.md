@@ -8,6 +8,7 @@ and change nothing until you approve it.
 ## Contents
 
 - [Prerequisites](#prerequisites)
+  - [Domain and DNS zone](#domain-and-dns-zone)
 - [Environments](#environments)
 - [What gets deployed](#what-gets-deployed)
 - [Deploy](#deploy)
@@ -40,6 +41,33 @@ and change nothing until you approve it.
 
   The same address receives the CloudWatch alarms. `ALERT_EMAIL` sends them to another
   address instead.
+- `DNS_ZONE_NAME` exported in your shell: the public DNS zone for the API hostnames, see
+  [Domain and DNS zone](#domain-and-dns-zone).
+- `dig` (preinstalled on macOS) for `scripts/check-dns.sh`.
+
+### Domain and DNS zone
+
+The API is reached through a hostname under a domain you own, with a TLS certificate from AWS
+Certificate Manager. The bootstrap stack creates a Route 53 public hosted zone for a subdomain
+of your domain (0.50 USD a month), and your registrar delegates only that subdomain to it.
+The rest of the domain, its website and email stay where they are.
+
+1. Pick the zone name, a subdomain of your domain, and export it:
+
+   ```bash
+   export DNS_ZONE_NAME=pricing.example.com
+   ```
+
+2. Deploy once (`./scripts/deploy.sh np`): the bootstrap stack creates the zone.
+3. `./scripts/check-dns.sh` prints the zone's four name servers.
+4. At your registrar add four `NS` records with the host set to the subdomain part (`pricing`
+   for `pricing.example.com`), one per name server. In GoDaddy: Domain, DNS, Add new record,
+   type `NS`.
+5. Run `./scripts/check-dns.sh` again until it reports `OK`. Usually minutes, at most a few
+   hours.
+
+This is done once. The zone lives in the bootstrap stack because its name servers must stay
+the same; environment stacks only add and remove their own records in it.
 
 ## Environments
 
@@ -615,7 +643,8 @@ The bootstrap stack stays between sessions. It costs close to nothing.
 ## Costs
 
 - Bootstrap: the artifacts bucket holds the jars, tens of MB (cents per month); the first two
-  budgets in an account are free.
+  budgets in an account are free. The DNS hosted zone costs 0.50 USD a month plus
+  0.40 USD per million DNS queries; the domain itself is paid at your registrar.
 - Environment stack: two resources are charged per hour while they exist, traffic or not:
   the EC2 `t3.small` instance and the Kinesis shard, each roughly 0.02 USD per hour (check the
   EC2 and Kinesis pricing pages). An idle on-demand DynamoDB table costs only storage
