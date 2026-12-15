@@ -81,7 +81,7 @@ class PricingRunIT {
         PricingRunSummary summary = runAt(NOW);
 
         assertThat(summary).usingRecursiveComparison().ignoringFields("durationMs")
-                .isEqualTo(new PricingRunSummary(4, 1, 1, 0, 1, 1, 0, 0, 0, 0, 4, 0));
+                .isEqualTo(new PricingRunSummary(4, 1, 1, 0, 1, 1, 0, 0, 0, 0, 4, 0, 80, hot));
 
         assertThat(price(hot)).isEqualByComparingTo("105.00");
         assertThat(product(hot).get("version").n()).isEqualTo("1");
@@ -164,7 +164,7 @@ class PricingRunIT {
                 new PriceChangePublisher(LocalAws.kinesis(), LocalAws.EVENTS_STREAM),
                 Clock.fixed(now, ZoneOffset.UTC));
         var output = new ByteArrayOutputStream();
-        new PricingHandler(job).handleRequest(new ByteArrayInputStream("{}".getBytes()), output, null);
+        new PricingHandler(job, new PricingMetrics("it", System.out, Clock.fixed(now, ZoneOffset.UTC))).handleRequest(new ByteArrayInputStream("{}".getBytes()), output, null);
         return JSON.readValue(output.toByteArray(), PricingRunSummary.class);
     }
 

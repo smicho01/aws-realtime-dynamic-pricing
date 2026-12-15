@@ -27,7 +27,7 @@ class DemandReaderTest {
     void readsTheCurrentMinuteAndTheFourteenBefore() {
         given(dynamoDb.query(any(QueryRequest.class))).willReturn(QueryResponse.builder().build());
 
-        reader.demandFor("p-001", Instant.parse("2026-12-10T14:00:30Z"));
+        reader.windowFor("p-001", Instant.parse("2026-12-10T14:00:30Z"));
 
         ArgumentCaptor<QueryRequest> query = ArgumentCaptor.forClass(QueryRequest.class);
         verify(dynamoDb).query(query.capture());
@@ -45,7 +45,7 @@ class DemandReaderTest {
                 Map.of("views", AttributeValue.fromN("5")),
                 Map.of("orders", AttributeValue.fromN("1"))).build());
 
-        assertThat(reader.demandFor("p-001", Instant.parse("2026-12-10T14:00:30Z")))
+        assertThat(reader.windowFor("p-001", Instant.parse("2026-12-10T14:00:30Z")).total())
                 .isEqualTo(new DemandCounts(15, 2, 2));
     }
 
@@ -53,6 +53,21 @@ class DemandReaderTest {
     void noItemsMeansNoDemand() {
         given(dynamoDb.query(any(QueryRequest.class))).willReturn(QueryResponse.builder().build());
 
-        assertThat(reader.demandFor("p-001", Instant.parse("2026-12-10T14:00:30Z"))).isEqualTo(DemandCounts.NONE);
+        assertThat(reader.windowFor("p-001", Instant.parse("2026-12-10T14:00:30Z")))
+                .isEqualTo(new DemandWindow(DemandCounts.NONE, 0));
+    }
+
+    @Test
+    void keepsTheEventsOfTheMinuteBeforeLastApart() {
+        given(dynamoDb.query(any(QueryRequest.class))).willReturn(QueryResponse.builder().items(
+                Map.of("minute", AttributeValue.fromS("2026-12-10T13:59"), "views", AttributeValue.fromN("500")),
+                Map.of("minute", AttributeValue.fromS("2026-12-10T13:58"), "views", AttributeValue.fromN("40"),
+                        "carts", AttributeValue.fromN("3"), "orders", AttributeValue.fromN("1")),
+                Map.of("minute", AttributeValue.fromS("2026-12-10T14:00"), "views", AttributeValue.fromN("900"))).build());
+
+        DemandWindow window = reader.windowFor("p-001", Instant.parse("2026-12-10T14:00:30Z"));
+
+        assertThat(window.eventsInSettledMinute()).isEqualTo(44);
+        assertThat(window.total()).isEqualTo(new DemandCounts(1440, 3, 1));
     }
 }

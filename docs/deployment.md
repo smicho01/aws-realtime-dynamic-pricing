@@ -288,8 +288,13 @@ change per 10 minutes, always between 90 % and 130 % of the base price.
   a minute.
 - **Versions and SnapStart**: same as the demand counter. The schedule invokes the alias `live`.
 - **Logs**: `/aws/lambda/realtime-dynamic-pricing-<env>-pricing`. One `Price changed` line per change,
-  one `Price rise held` warning per held rise and one `Pricing run finished` line per run
-  (with `heldAnomalies`). Queries are in the
+  one `Price rise held` warning per held rise, one `Pricing run finished` line per run
+  (with `heldAnomalies`) and one `Pricing metrics` line per run. That last line is in Embedded
+  Metric Format: CloudWatch turns it into the metrics `DemandAnomaliesHeld` and
+  `MaxEventsPerProductPerMinute` (the minute before last, because the last one may still be
+  counted when the run starts; namespace `RealtimeDynamicPricing`, dimension `Environment`),
+  and it names the `busiestProductId`. No product dimension: one custom metric per product would
+  cost about 0.30 USD each a month. Queries are in the
   [commands reference](commands.md#pricing-lambda).
 
 ## Data lake
@@ -407,6 +412,11 @@ of a fresh `np` would fill the inbox. Check the current state with
 | `<env>-api-health` | the API did not answer `UP` to the probe twice in a row (about 10 minutes) |
 | `<env>-api-probe-errors` | the probe itself failed, so nobody checks the API health or security |
 | `<env>-security-probe-breach` | an attempt of the security probe got into the API |
+| `<env>-demand-anomalies-held` | the anomaly guard held 3 or more price rises in 5 minutes (demand without orders) |
+| `<env>-demand-spike` | one product got more than 200 counted events a minute, in 2 of 5 minutes |
+
+9 alarms per environment; an account gets 10 for free, so only one environment should be up at
+a time (`np` and `pr` together would be 18, about 0.80 USD a month).
 
 All names start with `realtime-dynamic-pricing-`. No traffic means no metrics, and that is
 not treated as a failure.
@@ -447,6 +457,18 @@ the email, then:
   the API security group, the issuer parameter. If the API is really open, stop it until it is
   fixed (`systemctl stop dynamic-pricing-api` through SSM, see [API on EC2](#api-on-ec2)), and
   add the attempt to `AccessTokenAttacksIT` so the build catches it next time.
+- **`demand-anomalies-held`**: someone is pushing demand for a product without buying, possibly
+  a bot. Prices are safe: the guard keeps them. Find the product in the pricing logs
+  ([commands](commands.md#logs-insights-price-changes-and-runs), `Price rise held`): views, carts
+  and orders show the pattern. Many views from rotated sessions with no orders is a bot; a real
+  surge (a product mentioned somewhere) brings orders soon and the rise goes through. Against a
+  lasting attack, rotate the secret of the app client that sends events, or delete the client
+  (see [security](security.md)); rate limiting per client comes in step 23.
+- **`demand-spike`**: one product gets far more counted events than normal. Its id is
+  `busiestProductId` in the `Pricing metrics` lines of the pricing logs. With orders behind it,
+  it is a real surge and the price may rise. Without orders, the `demand-anomalies-held` alarm
+  usually fires too; handle it as above. Either way, check the cost side: events, Kinesis and
+  DynamoDB writes grow with the spike.
 
 ### Confirm the subscription once
 
@@ -496,6 +518,8 @@ by default. Open it from the CloudWatch console (Dashboards), or print the link 
 | Security probe breaches | `SecurityProbeBreaches` per security run (every 6 hours), 0 = good |
 | Failed batches | messages in the dead-letter queue |
 | Records delivered to the data lake | Firehose deliveries to S3 |
+| Fake demand: price rises held | `DemandAnomaliesHeld` per 5 minutes, with the alarm line at 3 |
+| Fake demand: most events of one product | `MaxEventsPerProductPerMinute` per minute, with the alarm line at 200 |
 
 The dashboard is part of the environment stack, so it disappears with `destroy` and comes back
 with the next deploy.

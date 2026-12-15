@@ -39,12 +39,13 @@ public class DemandReader {
     }
 
     /**
-     * Sums the counters of the minutes in the window. At most 15 small items, always one page,
-     * so a single Query is enough.
+     * Sums the counters of the minutes in the window, and keeps the events of the minute before
+     * last apart (see {@link DemandWindow}). At most 15 small items, always one page, so a single Query is enough.
      */
-    public DemandCounts demandFor(String productId, Instant now) {
+    public DemandWindow windowFor(String productId, Instant now) {
         Instant lastMinute = now.truncatedTo(ChronoUnit.MINUTES);
         Instant firstMinute = lastMinute.minus(WINDOW).plus(Duration.ofMinutes(1));
+        String settledMinute = MINUTE_FORMAT.format(lastMinute.minus(Duration.ofMinutes(2)));
 
         var items = dynamoDb.query(QueryRequest.builder()
                         .tableName(tableName)
@@ -55,15 +56,21 @@ public class DemandReader {
                                 ":productId", AttributeValue.fromS(productId),
                                 ":first", AttributeValue.fromS(MINUTE_FORMAT.format(firstMinute)),
                                 ":last", AttributeValue.fromS(MINUTE_FORMAT.format(lastMinute))))
-                        .projectionExpression("#views, #carts, #orders")
+                        .projectionExpression("#minute, #views, #carts, #orders")
                         .build())
                 .items();
 
         DemandCounts total = DemandCounts.NONE;
+        long eventsInSettledMinute = 0;
         for (Map<String, AttributeValue> item : items) {
-            total = total.plus(new DemandCounts(counter(item, "views"), counter(item, "carts"), counter(item, "orders")));
+            DemandCounts minute = new DemandCounts(counter(item, "views"), counter(item, "carts"), counter(item, "orders"));
+            total = total.plus(minute);
+            AttributeValue minuteKey = item.get("minute");
+            if (minuteKey != null && settledMinute.equals(minuteKey.s())) {
+                eventsInSettledMinute = minute.views() + minute.carts() + minute.orders();
+            }
         }
-        return total;
+        return new DemandWindow(total, eventsInSettledMinute);
     }
 
     /** A counter exists only once an event of its type arrived in that minute. */

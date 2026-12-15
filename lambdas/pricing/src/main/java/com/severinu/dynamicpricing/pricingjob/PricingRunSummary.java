@@ -15,6 +15,8 @@ package com.severinu.dynamicpricing.pricingjob;
  * @param errors        products that could not be priced because of an AWS error
  * @param scoresUpdated products whose demand score was written, because it changed
  * @param durationMs    duration of the run
+ * @param maxEventsPerProductPerMinute most events counted for one product in the minute before last
+ * @param busiestProductId product with that many events, or null when no product had any
  */
 public record PricingRunSummary(
         int products,
@@ -28,7 +30,9 @@ public record PricingRunSummary(
         int unpublished,
         int errors,
         int scoresUpdated,
-        long durationMs
+        long durationMs,
+        long maxEventsPerProductPerMinute,
+        String busiestProductId
 ) {
 
     /** A run that lost an audit event or could not price a product is a failed run. */

@@ -245,7 +245,9 @@ real client can be scripted. Two layers stop it (ADR 0015):
   keeps the price, logs a warning with the product and its counts, and lets decreases through.
 
 The guardrails of the pricing engine (at most 130 % of base, 5 % per change, one change per
-10 minutes) still limit any rise that gets past both layers.
+10 minutes) still limit any rise that gets past both layers. Two alarms email when it happens:
+`demand-anomalies-held` when the guard keeps holding rises, `demand-spike` when one product gets
+more than 200 counted events a minute. The runbook is in `docs/deployment.md`.
 
 ## Other controls
 
@@ -253,7 +255,7 @@ The guardrails of the pricing engine (at most 130 % of base, 5 % per change, one
   range set at deploy time and from the probe's security group. No SSH port: shell access goes
   through SSM Session Manager.
 - **Monitoring**: CloudWatch alarms email on Lambda errors, failed batches, stream lag, an API
-  that is down and a breach found by the live probe.
+  that is down, a breach found by the live probe, held price rises and demand spikes.
 - **Tracing**: the API ignores trace headers sent by callers (`traceparent`, B3, `baggage`,
   `X-Amzn-Trace-Id`), so nobody outside can force every request into X-Ray or choose trace ids.
   Spans carry the route template, status and AWS call names, never tokens, query strings or

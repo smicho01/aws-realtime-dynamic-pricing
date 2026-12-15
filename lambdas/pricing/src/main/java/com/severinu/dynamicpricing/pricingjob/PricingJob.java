@@ -66,11 +66,17 @@ public class PricingJob {
 
         return new PricingRunSummary(counts.products, counts.raised, counts.lowered, counts.unchanged,
                 counts.cooldown, counts.notPriced, counts.heldAnomalies, counts.conflicts, counts.unpublished, counts.errors,
-                counts.scoresUpdated, Duration.between(startedAt, clock.instant()).toMillis());
+                counts.scoresUpdated, Duration.between(startedAt, clock.instant()).toMillis(),
+                counts.maxEventsPerMinute, counts.busiestProductId);
     }
 
     private void price(PricedProduct product, Instant now, Counts counts) {
-        DemandCounts demand = demandReader.demandFor(product.productId(), now);
+        DemandWindow window = demandReader.windowFor(product.productId(), now);
+        if (window.eventsInSettledMinute() > counts.maxEventsPerMinute) {
+            counts.maxEventsPerMinute = window.eventsInSettledMinute();
+            counts.busiestProductId = product.productId();
+        }
+        DemandCounts demand = window.total();
         PricingDecision decision = engine.decide(product.state(), demand, now);
 
         switch (decision.outcome()) {
@@ -146,5 +152,7 @@ public class PricingJob {
         int unpublished;
         int errors;
         int scoresUpdated;
+        long maxEventsPerMinute;
+        String busiestProductId;
     }
 }

@@ -115,6 +115,29 @@ class PricingJobTest {
     }
 
     @Test
+    void reportsTheBusiestProductOfTheMinuteBeforeLast() {
+        givenProducts(product("p-001", "100.00", 50, 50, 1), product("p-002", "100.00", 50, 50, 1));
+        givenDemand("p-001", minuteAt("2026-12-10T13:58", 50, 0, 0));
+        givenDemand("p-002", minuteAt("2026-12-10T13:58", 70, 5, 1), minuteAt("2026-12-10T13:59", 400, 0, 0));
+
+        PricingRunSummary summary = job.run();
+
+        assertThat(summary.maxEventsPerProductPerMinute()).isEqualTo(76);
+        assertThat(summary.busiestProductId()).isEqualTo("p-002");
+    }
+
+    @Test
+    void reportsNoBusiestProductWithoutEvents() {
+        givenProducts(product("p-001", "100.00", 50, 50, 1));
+        givenDemand("p-001", minute(50, 0, 0));
+
+        PricingRunSummary summary = job.run();
+
+        assertThat(summary.maxEventsPerProductPerMinute()).isZero();
+        assertThat(summary.busiestProductId()).isNull();
+    }
+
+    @Test
     void lowersPriceWhenDemandIsGone() {
         givenProducts(product("p-002", "120.00", 50, 50, 7));
         givenDemand("p-002");
@@ -366,6 +389,12 @@ class PricingJobTest {
         item.put("stock", AttributeValue.fromN(Integer.toString(stock)));
         item.put("baselineDemand", AttributeValue.fromN(Long.toString(baselineDemand)));
         item.put("version", AttributeValue.fromN(Long.toString(version)));
+        return item;
+    }
+
+    static Map<String, AttributeValue> minuteAt(String minute, long views, long carts, long orders) {
+        Map<String, AttributeValue> item = new HashMap<>(minute(views, carts, orders));
+        item.put("minute", AttributeValue.fromS(minute));
         return item;
     }
 

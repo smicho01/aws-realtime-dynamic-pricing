@@ -31,6 +31,7 @@ import java.time.Clock;
  * With SnapStart this happens before the snapshot, so restored environments skip that work. The
  * rules in effect are logged once at that point; in demo mode they differ from the defaults. Each
  * run is one span in X-Ray, with the run counts as attributes and a child span per AWS call.
+ * After the summary, the run publishes its fake-demand metrics through {@link PricingMetrics}.
  */
 public class PricingHandler implements RequestStreamHandler {
 
@@ -38,22 +39,25 @@ public class PricingHandler implements RequestStreamHandler {
 
     private final PricingJob job;
     private final Tracing tracing;
+    private final PricingMetrics metrics;
 
     public PricingHandler() {
         this(Tracing.fromEnvironment());
     }
 
     private PricingHandler(Tracing tracing) {
-        this(createJob(tracing), tracing);
+        this(createJob(tracing), tracing,
+                new PricingMetrics(requiredEnv("ENVIRONMENT"), System.out, Clock.systemUTC()));
     }
 
-    PricingHandler(PricingJob job) {
-        this(job, Tracing.disabled());
+    PricingHandler(PricingJob job, PricingMetrics metrics) {
+        this(job, Tracing.disabled(), metrics);
     }
 
-    PricingHandler(PricingJob job, Tracing tracing) {
+    PricingHandler(PricingJob job, Tracing tracing, PricingMetrics metrics) {
         this.job = job;
         this.tracing = tracing;
+        this.metrics = metrics;
     }
 
     @Override
@@ -84,6 +88,7 @@ public class PricingHandler implements RequestStreamHandler {
                 "errors", summary.errors(),
                 "scoresUpdated", summary.scoresUpdated(),
                 "durationMs", summary.durationMs());
+        metrics.publish(summary);
 
         if (summary.failed()) {
             throw new PricingRunFailedException(summary);

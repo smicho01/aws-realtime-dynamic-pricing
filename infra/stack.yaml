@@ -562,6 +562,7 @@ Resources:
           PRICE_HISTORY_TABLE_NAME: !Ref PriceHistoryTable
           EVENTS_STREAM_NAME: !Ref EventsStream
           PRICING_MODE: !Ref PricingMode
+          ENVIRONMENT: !Ref Environment
           PRICING_COOLDOWN_MINUTES: !If [IsDemoPricing, "1", "10"]
           PRICING_MAX_STEP_PERCENT: !If [IsDemoPricing, "10", "5"]
 
@@ -1451,8 +1452,8 @@ Resources:
   # Alarms: failures are noticed without looking. Every alarm emails the shared alerts topic of
   # the bootstrap stack when it fires. No email on recovery: CloudWatch would also send one for
   # every new alarm going from no data to OK, so each deploy of a fresh environment would fill the
-  # inbox. They only read metrics AWS
-  # publishes anyway. The first 10 alarms of an account are free, then 0.10 USD a month each.
+  # inbox. They read metrics AWS publishes anyway or custom metrics from Embedded Metric Format
+  # log lines. The first 10 alarms of an account are free, then 0.10 USD a month each.
   # Missing data is not a failure: no traffic means no metrics.
   # ---------------------------------------------------------------------------------------------
 
@@ -1600,6 +1601,53 @@ Resources:
       TreatMissingData: notBreaching
       AlarmActions: [!Ref AlertsTopicArn]
 
+  # Price rises held by the anomaly guard of the pricing engine: demand of at least twice the
+  # baseline with less than 5 % of it from orders, which looks like a bot. A held rise every run
+  # for 3 minutes in a 5 minute period is a sustained attack, not a short real surge. The
+  # product id is in the "Price rise held" lines of the pricing logs; no product dimension, so
+  # the metric stays one custom metric (see ADR 0015).
+  DemandAnomaliesHeldAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${ProjectName}-${Environment}-demand-anomalies-held
+      AlarmDescription: !Sub The ${Environment} pricing keeps holding price rises because demand is not backed by orders, possibly a bot. Find "Price rise held" lines in the pricing logs.
+      Namespace: RealtimeDynamicPricing
+      MetricName: DemandAnomaliesHeld
+      Dimensions:
+        - Name: Environment
+          Value: !Ref Environment
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 3
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertsTopicArn]
+
+  # One product got more than 200 counted events in a minute, in 2 of 5 minutes. Normal traffic
+  # gives the busiest product a few dozen. Counted means after the once-per-session rule, so a
+  # bot behind this rotates session ids. It fires even when the guard holds the price, because
+  # the events still cost money and fill trending. 5 periods, because the metric comes from log
+  # lines and can reach CloudWatch a minute or two late.
+  DemandSpikeAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${ProjectName}-${Environment}-demand-spike
+      AlarmDescription: !Sub One ${Environment} product gets more than 200 counted events a minute. Find busiestProductId in the "Pricing metrics" lines of the pricing logs.
+      Namespace: RealtimeDynamicPricing
+      MetricName: MaxEventsPerProductPerMinute
+      Dimensions:
+        - Name: Environment
+          Value: !Ref Environment
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 5
+      DatapointsToAlarm: 2
+      Threshold: 200
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertsTopicArn]
+
   # ---------------------------------------------------------------------------------------------
   # Dashboard: the whole flow on one page, from events entering the stream to prices changing,
   # with every alarm on top. Free: an account gets 3 dashboards of up to 50 metrics each. The two
@@ -1735,6 +1783,30 @@ Resources:
                 "metrics": [
                   ["AWS/Firehose", "DeliveryToS3.Records", "DeliveryStreamName", "${EventsFirehose}", {"label": "records"}]
                 ]
+              }
+            },
+            {
+              "type": "metric", "x": 0, "y": 23, "width": 12, "height": 6,
+              "properties": {
+                "title": "Fake demand: price rises held (per 5 minutes)",
+                "region": "${AWS::Region}", "view": "timeSeries", "stat": "Sum", "period": 300,
+                "metrics": [
+                  ["RealtimeDynamicPricing", "DemandAnomaliesHeld", "Environment", "${Environment}", {"label": "held rises"}]
+                ],
+                "annotations": {"horizontal": [{"label": "alarm", "value": 3}]},
+                "yAxis": {"left": {"min": 0}}
+              }
+            },
+            {
+              "type": "metric", "x": 12, "y": 23, "width": 12, "height": 6,
+              "properties": {
+                "title": "Fake demand: most events of one product per minute",
+                "region": "${AWS::Region}", "view": "timeSeries", "stat": "Maximum", "period": 60,
+                "metrics": [
+                  ["RealtimeDynamicPricing", "MaxEventsPerProductPerMinute", "Environment", "${Environment}", {"label": "busiest product"}]
+                ],
+                "annotations": {"horizontal": [{"label": "alarm", "value": 200}]},
+                "yAxis": {"left": {"min": 0}}
               }
             }
           ]

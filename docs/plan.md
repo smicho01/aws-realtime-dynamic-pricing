@@ -591,8 +591,15 @@ ADR 0015. Docs are updated with each sub-step.
   reaches the ceiling at 4 times, so a guard from 5 times would never act. *Verified:* 5 times
   the baseline in views held the rise (target 83.20, price kept at 61.54), orders on top raised
   the price to 74.45.
-- **22c. Metrics and alarms.** `MaxEventsPerProductPerMinute` and `DemandAnomaliesHeld` in
-  Embedded Metric Format, two alarms, runbook, dashboard widgets.
+- **22c. Metrics and alarms.** Done. One `Pricing metrics` line per run in Embedded Metric
+  Format: `DemandAnomaliesHeld` (held rises of the run) and `MaxEventsPerProductPerMinute` (most
+  events counted for one product in the minute before last), dimension `Environment` only, the
+  busiest product id as a plain field. Alarms `demand-anomalies-held` (3 or more in 5 minutes)
+  and `demand-spike` (above 200 a minute in 2 of 5 minutes): 9 alarms, within the free 10.
+  First version (22c) read the last minute at second 0 while the demand-counter was still
+  counting a burst: 45 of 250 events, and the spike alarm stayed OK. Fixed in 22c2 by reading
+  the minute before last and giving the alarm 5 periods for late log data.
+  Runbook in `docs/deployment.md`, two dashboard widgets.
 - **22d. Bot mode** in the traffic generator, final docs and diagram.
 
 **Verify:**

@@ -434,6 +434,15 @@ filter message = "Price changed"
 | limit 50
 ```
 
+The fake-demand metrics of each run, with the busiest product of the minute before last:
+
+```
+filter message = "Pricing metrics"
+| fields @timestamp, DemandAnomaliesHeld, MaxEventsPerProductPerMinute, busiestProductId
+| sort @timestamp desc
+| limit 30
+```
+
 Rises held by the anomaly guard, with the counts behind them:
 
 ```
