@@ -1,0 +1,61 @@
+<!doctype html><html lang="en-GB"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>How demand shapes prices · AWS</title>
+<style>
+*{box-sizing:border-box}body{background:#08121f;color:#eef6ff;font:16px system-ui;margin:3vw auto;width:min(1100px,95vw)}header,footer,nav{display:flex;align-items:center;gap:10px;flex-wrap:wrap}header{justify-content:space-between}small{font:13px monospace;color:#6ee4cf;letter-spacing:2px}h1{margin:7px 0;font-size:clamp(23px,3vw,36px)}button{background:#16293e;color:inherit;border:1px solid #385069;border-radius:9px;padding:11px 15px;font:inherit;cursor:pointer}button:hover,button.on{background:#7aefda;color:#08121f}main{overflow:auto}svg{width:100%;min-width:810px;background:radial-gradient(#203349 1px,transparent 1px) 0 0/18px 18px;margin:15px 0}text{text-anchor:middle;fill:#eef6ff;font-weight:600}.sub{font:13px monospace;fill:#a2bcd2}.box{fill:#102137;stroke:#36506c}.active .box{stroke:#78efda;stroke-width:2}.active .icon{animation:pulse .65s infinite alternate;transform-box:fill-box;transform-origin:center}@keyframes pulse{to{transform:scale(1.22);filter:drop-shadow(0 0 7px currentColor)}}footer{border-top:1px solid #31465f;padding:18px 0}article{flex:1;min-width:260px}p{margin:6px 0;color:#bdd0e4;line-height:1.45}input{width:100%;accent-color:#71e7d2}strong{font-size:20px}
+</style>
+<header><div><small>AWS / V1 · SIMULATION</small><h1>How demand shapes prices</h1></div><nav><button id="burst">Order surge</button><button id="quiet">No activity</button><button id="lake">Analytics</button></nav></header>
+<main><svg viewBox="0 0 1080 495" id="map"></svg></main>
+<input aria-label="Animation progress" type="range" min="0" step=".01" id="seek">
+<footer><article aria-live="polite"><small id="count"></small><br><strong id="heading"></strong><p id="desc"></p></article><button id="prev" aria-label="Previous step">◀</button><button id="play">Pause</button><button id="next" aria-label="Next step">▶</button></footer>
+<script>
+const nodes=[
+[115,76,'Shop','backend','▱'],[380,76,'API · EC2','Spring Boot','▣'],[645,76,'Kinesis','productId','≋'],[945,76,'Lambda','demand-counter','λ'],
+[945,253,'DynamoDB','demand','▤'],[645,253,'Lambda','pricing','λ'],[380,253,'DynamoDB','products','▤'],[115,253,'EventBridge','every minute','◷'],
+[945,429,'Firehose','delivery','≋'],[645,429,'Amazon S3','Hive partitions','▽'],[380,429,'Athena','SQL · Glue Catalog','⌕']]
+const routes=[
+[0,1,'POST /events'],[1,2,'PutRecords'],[2,3,'view · cart · order'],[3,4,'write'],[7,5,'schedule','M115 299V341H645V299'],[4,5,'15 min'],[6,5,'read'],[5,6,'write'],[5,2,'price_changed'],[0,1,'GET /products'],[1,6,'GET'],[6,1,'currentPrice'],[1,0,'price'],[2,8,'stream','M645 30V11H1060V429H1041'],[8,9,'write'],[9,10,'read SQL']]
+const paths=routes.map(([a,b,l,d])=>{
+let [x,y]=nodes[a],[u,v]=nodes[b],i=Math.sign(u-x),j=Math.sign(v-y),off=a+b===11?(a===6?-12:12):0
+return d||'M'+(x+i*96)+' '+(y+j*46+off)+'L'+(u-i*96)+' '+(v-j*46+off)})
+map.innerHTML=paths.map((d,i)=>'<path id="r'+i+'" d="'+d+'" fill="none" stroke="#354e68" stroke-width="2"/>').join('')+
+nodes.map(([x,y,t,s,k],i)=>'<g id="n'+i+'" transform="translate('+x+' '+y+')"><rect class="box" x="-96" y="-46" width="192" height="92" rx="14"/><text class="icon" y="-9" style="font-size:31px;fill:'+(['#74e6da','#ffae45','#ba98ff','#ffae45','#60aeff','#ffae45','#60aeff','#ff75af','#ba98ff','#79db86','#ba98ff'][i])+'">'+k+'</text><text y="13">'+t+'</text><text class="sub" y="33">'+s+'</text></g>').join('')+
+'<text class="sub" x="380" y="362">Triggered every 60 seconds</text><text class="sub" x="737" y="169">price_changed</text><text class="sub" x="115" y="427">ANALYTICS → SQL</text><g id="dots" fill="#79efda"><circle r="6"/><circle r="4" opacity=".6"/><circle r="3" opacity=".3"/></g>'
+const steps=[
+['The shop sends order events','The shop backend uses a Cognito token to send a batch of orders for product p-005 via POST /events.'],
+['The API forwards events to Kinesis','Kinesis uses productId as the partition key so events for the same product reach the same shard.'],
+['Lambda counts customer activity','The demand-counter function ignores duplicates. A product view scores 1 point, adding it to the basket scores 3 and an order scores 10.'],
+['DynamoDB stores minute-by-minute counts','Lambda updates the counters for this product and minute in the demand table.'],
+['EventBridge triggers the pricing function','Every minute, the pricing function checks every product, including those with no recent activity.'],
+['Lambda checks recent demand','The pricing function reads the last 15 minutes of counts from the demand table.'],
+['Lambda checks the catalogue','The function checks the base price, current price, stock level and time since the last price change.'],
+['The price rises from £100 to £110','In this demo, orders confirm strong demand. The pricing rules allow a 10% increase and Lambda saves the new price in the products table.'],
+['Lambda publishes price_changed','After saving the price, Lambda sends both prices, the score and the reason to Kinesis. The demand-counter filter excludes this event.'],
+['The shop requests the latest price','At checkout, the shop backend calls GET /products/p-005.'],
+['The API looks up the product','The API reads the products table, the authoritative source for current prices.'],
+['DynamoDB returns the product','The API receives the product record, including the currentPrice field.'],
+['The shop displays £110','All customers see the same price for this product at this point in time.'],
+['Firehose reads events in parallel','Firehose reads both customer activity and price_changed events from Kinesis.'],
+['Firehose archives events in S3','Firehose writes batches of events to S3 using Hive-compatible partitions.'],
+['Athena analyses price changes','Athena uses the schema in the Glue Data Catalog to query S3. A SQL query can link each price change to demand at the time.']]
+let seq,time,run=true,mode,last=performance.now(),old
+function select(m){mode=m;seq=m===2?[13,14,15]:Array.from({length:13},(_,i)=>i).slice(m?4:0);time=0;old=-1;seek.max=seq.length;[burst,quiet,lake].forEach((b,i)=>b.classList.toggle('on',i===m))}
+burst.onclick=()=>select(0);quiet.onclick=()=>select(1);lake.onclick=()=>select(2)
+function pause(v){run=v;play.textContent=v?'Pause':'Play'}
+play.onclick=()=>pause(!run)
+seek.oninput=()=>{pause(false);time=Math.min(+seek.value,seq.length-.001)}
+function move(n){pause(false);time=(Math.floor(time)+seq.length+n)%seq.length}
+prev.onclick=()=>move(-1);next.onclick=()=>move(1)
+function frame(now){
+if(run)time=(time+Math.min(100,now-last)/4200)%seq.length
+last=now;seek.value=time
+let k=Math.floor(time),i=seq[k],path=document.getElementById('r'+i)
+if(old!==i){old=i
+nodes.forEach((_,j)=>document.getElementById('n'+j).classList.toggle('active',routes[i][1]===j||([3,7,8].includes(i)&&routes[i][0]===j)))
+paths.forEach((_,j)=>document.getElementById('r'+j).setAttribute('stroke',i===j?'#71edda':'#354e68'))
+count.textContent='STEP '+(k+1)+' / '+seq.length+' · '+routes[i][2]
+let data=mode===1&&({5:['Demand falls','Earlier orders drop out of the 15-minute window. No new events arrive.'],7:['The price returns from £110 to £100','The minimum interval between price changes has elapsed. Lambda lowers the price and saves it in the products table.'],12:['The shop displays £100','The scheduled check restored the base price even though no new events arrived.']})[i]||steps[i]
+heading.textContent=data[0];desc.textContent=data[1]}
+Array.from(dots.children).forEach((c,j)=>{let p=path.getPointAtLength(path.getTotalLength()*Math.max(0,((time-k)*2%1)*1.25-.1*j));c.setAttribute('cx',p.x);c.setAttribute('cy',p.y)})
+requestAnimationFrame(frame)}
+select(0);frame(last)
+</script></html>
