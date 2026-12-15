@@ -15,9 +15,15 @@ sets them from the stack.
 
 Only the Python standard library is used, so it runs with any Python 3.9+ without a virtualenv.
 
+Bot mode adds fake demand on top of the shoppers: views of one product, no carts and no orders,
+like a script trying to push its price up. From one session, the demand-counter counts one view
+per 15 minutes; with --bot-rotate-sessions every view has a new session, the anomaly guard of the
+pricing engine holds the price and the fake-demand alarms fire (ADR 0015).
+
 Usage:
     ./scripts/generate-traffic.sh np --sessions-per-minute 120 --duration 20
     ./scripts/generate-traffic.sh np --hot-product p-007    # one product goes viral
+    ./scripts/generate-traffic.sh np --bot-product p-019 --bot-rate 300 --bot-rotate-sessions
     python3 traffic/generate.py --dry-run --duration 1      # print the plan, send nothing
 """
 
@@ -72,6 +78,7 @@ class MinuteStats:
     requests: int = 0
     retries: int = 0
     rejected_events: int = 0
+    bot_views: int = 0
 
 
 def zipf_weights(count: int, exponent: float) -> list[float]:
@@ -120,6 +127,25 @@ class ShopperSimulator:
         same_category = [p for p in self.by_category[landing.category] if p != landing]
         count = min(len(same_category), self.rng.randint(1, self.funnel.max_related_views))
         return self.rng.sample(same_category, count)
+
+
+class Bot:
+    """Fake demand for one product: views only. Without rotation all views share one session, the
+    simplest bot; with rotation each view gets a new session id, the bot that dedup alone cannot
+    stop."""
+
+    def __init__(self, products: list[Product], product_id: str, rotate_sessions: bool):
+        self.product = next((p for p in products if p.product_id == product_id), None)
+        if self.product is None:
+            raise ValueError(f"Bot product {product_id} is not in the catalogue")
+        self.rotate_sessions = rotate_sessions
+        self.session_id = f"s-bot-{uuid.uuid4().hex[:12]}"
+
+    def views(self, count: int, now: datetime) -> list[dict]:
+        return [shopper_event("view", self.product, self._session(), now) for _ in range(count)]
+
+    def _session(self) -> str:
+        return f"s-bot-{uuid.uuid4().hex[:12]}" if self.rotate_sessions else self.session_id
 
 
 def shopper_event(event_type: str, product: Product, session_id: str, now: datetime) -> dict:
@@ -232,14 +258,16 @@ def in_batches(events: list[dict]) -> list[list[dict]]:
     return [events[start:start + MAX_EVENTS_PER_REQUEST] for start in range(0, len(events), MAX_EVENTS_PER_REQUEST)]
 
 
-def print_minute(minute_start: datetime, stats: MinuteStats, hot_price: str | None) -> None:
+def print_minute(minute_start: datetime, stats: MinuteStats, watched: str | None, watched_price: str | None) -> None:
     types = stats.events_by_type
     top = ", ".join(f"{product} {count}" for product, count in stats.events_by_product.most_common(3))
     line = (f"{minute_start:%H:%M} | sessions {stats.sessions:4d} | view {types['view']:5d} "
             f"cart {types['cart']:4d} order {types['order']:3d} | requests {stats.requests:3d} "
             f"retries {stats.retries} rejected {stats.rejected_events} | top: {top}")
-    if hot_price is not None:
-        line += f" | hot price {hot_price}"
+    if stats.bot_views:
+        line += f" | bot views {stats.bot_views}"
+    if watched_price is not None:
+        line += f" | {watched} price {watched_price}"
     print(line, flush=True)
 
 
@@ -251,6 +279,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--duration", type=float, default=10, help="minutes, 0 runs until Ctrl+C")
     parser.add_argument("--hot-product", help="product id that gets a share of all sessions, e.g. p-007")
     parser.add_argument("--hot-share", type=float, default=0.3, help="share of sessions for the hot product")
+    parser.add_argument("--bot-product", help="product id a bot sends fake views for, e.g. p-019")
+    parser.add_argument("--bot-rate", type=int, default=300, help="bot views per minute, default 300")
+    parser.add_argument("--bot-rotate-sessions", action="store_true",
+                        help="a new session id for every bot view, instead of one session")
     parser.add_argument("--seed", type=int, help="fixed seed for a repeatable popularity ranking")
     parser.add_argument("--dry-run", action="store_true", help="print the first minute of events, send nothing")
     args = parser.parse_args(argv)
@@ -260,6 +292,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         parser.error("--sessions-per-minute must be at least 1")
     if not 0 <= args.hot_share <= 1:
         parser.error("--hot-share must be between 0 and 1")
+    if args.bot_rate < 1:
+        parser.error("--bot-rate must be at least 1")
+    if args.bot_rotate_sessions and not args.bot_product:
+        parser.error("--bot-rotate-sessions needs --bot-product")
     return args
 
 
@@ -273,10 +309,14 @@ def run(args: argparse.Namespace) -> int:
     client = None if args.dry_run else ApiClient(args.api_url, AccessTokens.from_environment())
     products = dry_run_products() if client is None else client.products()
     simulator = ShopperSimulator(products, Funnel(), rng, args.hot_product, args.hot_share)
+    bot = Bot(products, args.bot_product, args.bot_rotate_sessions) if args.bot_product else None
+    watched = args.bot_product or args.hot_product
 
     if client is None:
-        events = [event for _ in range(args.sessions_per_minute)
-                  for event in simulator.session_events(datetime.now(timezone.utc))]
+        now = datetime.now(timezone.utc)
+        events = [event for _ in range(args.sessions_per_minute) for event in simulator.session_events(now)]
+        if bot is not None:
+            events += bot.views(args.bot_rate, now)
         print(json.dumps(events[:5], indent=2))
         print(f"... {len(events)} events in one minute: {dict(Counter(e['type'] for e in events))}")
         return 0
@@ -292,12 +332,16 @@ def run(args: argparse.Namespace) -> int:
     signal.signal(signal.SIGINT, stop)
     print(f"{len(products)} products, {args.sessions_per_minute} sessions per minute"
           + (f", hot product {args.hot_product} ({args.hot_share:.0%} of sessions)" if args.hot_product else "")
+          + (f", bot on {args.bot_product}: {args.bot_rate} views per minute from "
+             + ("rotating sessions" if args.bot_rotate_sessions else "one session") if bot else "")
           + ". Ctrl+C to stop.", flush=True)
 
     started = time.monotonic()
     end = None if args.duration == 0 else started + args.duration * 60
     sessions_per_tick = args.sessions_per_minute * SEND_INTERVAL_SECONDS / 60
+    bot_views_per_tick = args.bot_rate * SEND_INTERVAL_SECONDS / 60
     session_credit = 0.0
+    bot_credit = 0.0
     minute_start = datetime.now(timezone.utc).replace(second=0, microsecond=0)
     stats = MinuteStats()
     total = Counter()
@@ -306,14 +350,19 @@ def run(args: argparse.Namespace) -> int:
         tick_started = time.monotonic()
         now = datetime.now(timezone.utc)
         if now.replace(second=0, microsecond=0) != minute_start:
-            hot_price = client.current_price(args.hot_product) if args.hot_product else None
-            print_minute(minute_start, stats, hot_price)
+            watched_price = client.current_price(watched) if watched else None
+            print_minute(minute_start, stats, watched, watched_price)
             minute_start, stats = now.replace(second=0, microsecond=0), MinuteStats()
 
         session_credit += sessions_per_tick
         sessions, session_credit = int(session_credit), session_credit - int(session_credit)
         events = [event for _ in range(sessions) for event in simulator.session_events(now)]
         stats.sessions += sessions
+        if bot is not None:
+            bot_credit += bot_views_per_tick
+            bot_views, bot_credit = int(bot_credit), bot_credit - int(bot_credit)
+            events += bot.views(bot_views, now)
+            stats.bot_views += bot_views
         for event in events:
             stats.events_by_type[event["type"]] += 1
             stats.events_by_product[event["productId"]] += 1
@@ -325,7 +374,7 @@ def run(args: argparse.Namespace) -> int:
         while not stopping and time.monotonic() < next_tick:
             time.sleep(min(0.2, next_tick - time.monotonic()))
 
-    print_minute(minute_start, stats, client.current_price(args.hot_product) if args.hot_product else None)
+    print_minute(minute_start, stats, watched, client.current_price(watched) if watched else None)
     print(f"Done. Sent view {total['view']}, cart {total['cart']}, order {total['order']}. "
           f"Access tokens fetched: {client.tokens.fetched}.")
     return 0

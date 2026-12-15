@@ -577,7 +577,7 @@ Rate limiting per client (a Spring filter keyed by the token's client id, free, 
 rate-based rule, about 5 to 6 USD per month) stays in the security backlog of step 23.
 
 Done in small sub-steps, each deployed and verified on `np` before the next. Decisions in
-ADR 0015. Docs are updated with each sub-step.
+ADR 0015. Docs are updated with each sub-step. **Done.**
 
 - **22a. Count once per session.** Done. The marker key also holds the event type
   (`session#<sessionId>#<productId>#<type>#<window>`): without it, a real shopper's add-to-cart
@@ -599,8 +599,12 @@ ADR 0015. Docs are updated with each sub-step.
   First version (22c) read the last minute at second 0 while the demand-counter was still
   counting a burst: 45 of 250 events, and the spike alarm stayed OK. Fixed in 22c2 by reading
   the minute before last and giving the alarm 5 periods for late log data.
-  Runbook in `docs/deployment.md`, two dashboard widgets.
-- **22d. Bot mode** in the traffic generator, final docs and diagram.
+  Runbook in `docs/deployment.md`, two dashboard widgets. *Verified:* 3 bursts of 250 views from
+  250 sessions each: both alarms in ALARM 2.5 minutes after the last burst, emails arrived, the
+  price held.
+- **22d. Bot mode.** Done. `--bot-product`, `--bot-rate` (views a minute, default 300) and
+  `--bot-rotate-sessions` in the traffic generator, next to normal shoppers; the minute line shows
+  the bot views and the bot product's price.
 
 **Verify:**
 - Bot mode with one session: the views count once per window, the price does not move.

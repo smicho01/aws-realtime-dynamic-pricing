@@ -245,9 +245,26 @@ real client can be scripted. Two layers stop it (ADR 0015):
   keeps the price, logs a warning with the product and its counts, and lets decreases through.
 
 The guardrails of the pricing engine (at most 130 % of base, 5 % per change, one change per
-10 minutes) still limit any rise that gets past both layers. Two alarms email when it happens:
-`demand-anomalies-held` when the guard keeps holding rises, `demand-spike` when one product gets
-more than 200 counted events a minute. The runbook is in `docs/deployment.md`.
+10 minutes) still limit any rise that gets past both layers.
+
+Two alarms email when it happens. They answer different questions, so read them together:
+
+- **`demand-spike`: is something unusual going on?** One product gets more than 200 counted
+  events a minute (views, carts and orders together, after the once-per-session rule) in 2 of
+  5 minutes. The busiest product normally gets a few dozen. It does not judge: a real hit with
+  buyers fires it too, which is worth knowing for cost and stock.
+- **`demand-anomalies-held`: does it look like a bot?** The guard held a rise in 3 runs within
+  5 minutes, because the demand had no orders behind it.
+
+| Emails | Meaning |
+|---|---|
+| only `demand-spike` | a real surge with purchases; the price may rise |
+| `demand-spike` and `demand-anomalies-held` | heavy traffic without purchases, most likely a bot; the price is held |
+| only `demand-anomalies-held` | a smaller bot (under 200 a minute) that keeps going |
+
+The email names the alarm, not the product: a product dimension would cost one custom metric per
+product. The product is `busiestProductId` in the `Pricing metrics` lines and `productId` in the
+`Price rise held` lines of the pricing logs. The runbook is in `docs/deployment.md`.
 
 ## Other controls
 

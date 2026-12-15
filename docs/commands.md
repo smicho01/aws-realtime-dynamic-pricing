@@ -846,6 +846,8 @@ library only, any Python 3.9+.
 python3 traffic/generate.py --dry-run --duration 1                      # sample events, sends nothing
 ./scripts/generate-traffic.sh "$ENV" --duration 20                      # 60 sessions per minute
 ./scripts/generate-traffic.sh "$ENV" --sessions-per-minute 120 --hot-product p-007 --duration 20
+./scripts/generate-traffic.sh "$ENV" --bot-product p-019 --duration 10                        # bot, one session
+./scripts/generate-traffic.sh "$ENV" --bot-product p-019 --bot-rotate-sessions --duration 10  # bot, new session per view
 ```
 
 `generate-traffic.sh` runs the generator as the `traffic-generator` app client: it passes the
@@ -857,6 +859,14 @@ One line per minute: sessions, events by type, requests, retries, rejected event
 products and, with `--hot-product`, its current price. `--hot-share` (default 0.3) is the share
 of sessions that land on the hot product, `--seed` fixes the popularity ranking, `--duration 0`
 runs until Ctrl+C.
+
+**Bot mode** adds fake demand next to the shoppers: `--bot-product <id>` sends `--bot-rate` views
+a minute (default 300) of one product, no carts and no orders. The minute line shows `bot views`
+and the bot product's price. From one session the demand-counter counts one view per
+15 minutes (`repeatSessionSignals` in its logs) and nothing happens. With
+`--bot-rotate-sessions` every view has a new session: the views count, the pricing logs
+`Price rise held`, the price stays, and within a few minutes the `demand-spike` and
+`demand-anomalies-held` alarms email (see [the runbook](deployment.md#what-to-do-when-an-alarm-fires)).
 
 Watch the effect in a second terminal (with `api` from [A token for curl](#a-token-for-curl-in-this-shell)):
 

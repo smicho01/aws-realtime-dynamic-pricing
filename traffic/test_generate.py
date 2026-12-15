@@ -49,6 +49,43 @@ class PopularityTest(unittest.TestCase):
             simulator("p-999")
 
 
+class BotTest(unittest.TestCase):
+
+    def test_sends_only_views_of_its_product(self):
+        events = generate.Bot(PRODUCTS, "p-019", rotate_sessions=False).views(50, NOW)
+        self.assertEqual({(e["type"], e["productId"]) for e in events}, {("view", "p-019")})
+        self.assertEqual(len({e["eventId"] for e in events}), 50)
+
+    def test_uses_one_session_by_default(self):
+        events = generate.Bot(PRODUCTS, "p-019", rotate_sessions=False).views(50, NOW)
+        self.assertEqual(len({e["sessionId"] for e in events}), 1)
+
+    def test_rotates_sessions_on_request(self):
+        events = generate.Bot(PRODUCTS, "p-019", rotate_sessions=True).views(50, NOW)
+        self.assertEqual(len({e["sessionId"] for e in events}), 50)
+
+    def test_unknown_bot_product_is_refused(self):
+        with self.assertRaises(ValueError):
+            generate.Bot(PRODUCTS, "p-999", rotate_sessions=True)
+
+    def test_rotation_without_a_bot_product_is_refused(self):
+        with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
+            generate.parse_args(["--dry-run", "--bot-rotate-sessions"])
+
+    def test_bot_rate_must_be_positive(self):
+        with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
+            generate.parse_args(["--dry-run", "--bot-product", "p-019", "--bot-rate", "0"])
+
+    def test_dry_run_shows_the_bot_views(self):
+        args = generate.parse_args(["--dry-run", "--sessions-per-minute", "1", "--bot-product", "p-019",
+                                    "--bot-rate", "40"])
+        with mock.patch("builtins.print") as printed:
+            generate.run(args)
+        summary = printed.call_args_list[-1].args[0]
+        self.assertIn("'view'", summary)
+        self.assertGreaterEqual(int(summary.split("... ")[1].split(" events")[0]), 41)
+
+
 class FunnelTest(unittest.TestCase):
 
     def test_about_two_percent_of_sessions_end_in_an_order(self):

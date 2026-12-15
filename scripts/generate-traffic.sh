@@ -8,6 +8,7 @@
 #
 # Usage: ./scripts/generate-traffic.sh <environment> [generator options]
 # Example: ./scripts/generate-traffic.sh np --sessions-per-minute 120 --hot-product p-007 --duration 20
+#          ./scripts/generate-traffic.sh np --bot-product p-019 --bot-rotate-sessions --duration 10
 # Requires: aws CLI v2, jq, python3
 set -euo pipefail
 

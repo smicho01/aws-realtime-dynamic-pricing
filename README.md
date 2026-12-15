@@ -60,7 +60,9 @@ looking at it. There is no per-user personalisation.
 **Fake demand does not move prices.** Views and add-to-carts cost nothing to send, so a bot
 could push a price to the ceiling. Two defences stop it: repeats from one session are counted
 once, and a big surge must be backed by orders, which cost real money. A held rise is logged
-with its reason. See [docs/security.md](docs/security.md#fake-demand) and ADR 0015.
+with its reason, and two alarms email: `demand-spike` when one product gets unusually many
+events (bot or real hit), `demand-anomalies-held` when the surge has no orders behind it (a bot).
+See [docs/security.md](docs/security.md#fake-demand) and ADR 0015.
 
 **Every price change is explainable.** Each change is stored as an event with its inputs and
 reason, so a SQL query can answer "why did this product cost 12 % more at 14:32?".
@@ -131,6 +133,7 @@ export BUDGET_ALERT_EMAIL=you@example.com   # monthly cost alert, kept out of th
 ./scripts/deploy.sh np                      # plan, approve with "yes", apply
 ./scripts/check-auth.sh np                  # tokens and API authentication end to end
 ./scripts/generate-traffic.sh np --hot-product p-007   # simulated shoppers
+./scripts/generate-traffic.sh np --bot-product p-019 --bot-rotate-sessions   # a bot: price held, alarm email
 ./scripts/run-ui.sh np                      # demo UI on http://localhost:5173
 ./scripts/athena-query.sh np "SELECT type, count(*) FROM events GROUP BY type"   # data lake
 ./scripts/athena-saved-query.sh np                    # saved business queries (funnel, revenue, ...)
