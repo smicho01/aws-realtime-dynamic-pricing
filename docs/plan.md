@@ -646,7 +646,10 @@ Sub-steps:
   served, TLS 1.1 refused, 1.2 accepted, 1.3 negotiated by default, no answer on port 80 or on
   the instance's 8080, `check-auth.sh` and all 16 security probe attempts blocked. Follow-up
   23b2: `scripts/check-tls.sh`, `docs/how-to.md` (recipes for common jobs) and "Opening the API
-  to a shop" in `docs/deployment.md`.
+  to a shop" in `docs/deployment.md`. 23b3: the animated walk-through
+  (`docs/demo-animation/`) matches the code (scoring happens in pricing, HTTPS through the load
+  balancer), gains a bot attack scenario, keyboard control and reduced motion, and is served by
+  GitHub Pages from `docs/` (`docs/.nojekyll`: files served as they are).
 - **23c Rate limiting.** Per IP at the edge (AWS WAF rate-based rule and AWS managed rules)
   and per client in the API (keyed by the token's client id, `429` with `Retry-After`).
   ADR 0017.

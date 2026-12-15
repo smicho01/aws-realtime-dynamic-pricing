@@ -29,6 +29,11 @@ In one line: **shopper events → demand counts → a price decision every minut
 *The current build. The planned final version is in
 [docs/diagrams/architecture-target.drawio](docs/diagrams/architecture-target.drawio).*
 
+**Animated walk-through:** [how demand shapes prices](https://smicho01.github.io/aws-realtime-dynamic-pricing/demo-animation/pricing-demo-animation.html),
+step by step through the real flow: an order surge, a bot attack that moves nothing, a quiet
+period that brings the price back, and the analytics path. A single HTML file with no
+dependencies, in [docs/demo-animation/](docs/demo-animation/pricing-demo-animation.html).
+
 > **Status:** under construction. The build follows [docs/plan.md](docs/plan.md), one small step at a time.
 
 ## The business story

@@ -65,6 +65,9 @@ The bootstrap stack (artifacts bucket, budget, alerts topic, DNS zone) stays and
 
 ## Show the demo
 
+Without AWS: the [animated walk-through](demo-animation/pricing-demo-animation.html) explains the
+flow in four scenarios. With a deployed environment:
+
 ```bash
 ./scripts/generate-traffic.sh np --hot-product p-007 --duration 20   # shoppers, p-007 popular
 ./scripts/run-ui.sh np                                               # second terminal: http://localhost:5173
