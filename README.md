@@ -161,6 +161,7 @@ Details in [docs/deployment.md](docs/deployment.md).
 - [docs/how-to.md](docs/how-to.md): recipes for common jobs (set up, working session, checks, demo, connect a shop, remove everything)
 - [docs/deployment.md](docs/deployment.md): environments, deploy, destroy, costs
 - [docs/commands.md](docs/commands.md): command reference
+- [api/postman/](api/postman/dynamic-pricing.postman_collection.json): Postman collection (token from Cognito, then the API), environment from `scripts/postman-env.sh`
 - [docs/api/openapi.yaml](docs/api/openapi.yaml): API contract (OpenAPI 3.1), also served at `/v3/api-docs` and `/swagger-ui.html` (not in pr)
 - [docs/adr/](docs/adr/): architecture decision records
 - [docs/integration.md](docs/integration.md): how a real shop plugs in (events, prices, price_changed)

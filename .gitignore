@@ -26,6 +26,7 @@ infra/packaged-*.yaml
 
 # Local secrets and env files
 http-client.private.env.json
+*.private.postman_environment.json
 .env
 .env.*
 *.pem

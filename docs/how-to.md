@@ -10,6 +10,7 @@ Each recipe links to the place that explains the details. Commands run from the 
 - [Start and end a working session](#start-and-end-a-working-session)
 - [Check that everything works](#check-that-everything-works)
 - [Show the demo](#show-the-demo)
+- [Call the API from Postman](#call-the-api-from-postman)
 - [Connect a shop](#connect-a-shop)
 - [Change who can reach the API](#change-who-can-reach-the-api)
 - [Find out why a price changed](#find-out-why-a-price-changed)
@@ -83,6 +84,26 @@ defence:
 The price of p-019 does not follow the bot, the logs say `Price rise held`, and the
 `demand-spike` and `demand-anomalies-held` alarms email. Background:
 [security.md, Fake demand](security.md#fake-demand).
+
+## Call the API from Postman
+
+The collection has one folder that gets a token from Cognito and folders that call the API with
+it, so the token is fetched once an hour and reused.
+
+1. Deploy the environment and make sure your address is admitted (`./scripts/check-tls.sh np`).
+2. `./scripts/postman-env.sh np` writes `api/postman/np.private.postman_environment.json` with
+   the base URL, token URL, scopes, client id and client secret.
+3. In Postman, in a **private** workspace: **Import** both
+   `api/postman/dynamic-pricing.postman_collection.json` and the environment file, then pick
+   the environment `dynamic-pricing np` (top right).
+4. Delete the environment file: `rm api/postman/np.private.postman_environment.json`. Postman
+   keeps its own copy, with the secret as a secret variable.
+5. Run **1. Auth (Cognito) / Get access token**. It saves the token as `accessToken` (current
+   value only, never synced).
+6. Run anything in **2. Products**, **3. Events** or **4. Health**. After an hour the requests
+   stop with "No valid access token": run step 5 again.
+
+After `destroy.sh` and a new deploy the pool and its clients are new: repeat steps 2 to 4.
 
 ## Connect a shop
 

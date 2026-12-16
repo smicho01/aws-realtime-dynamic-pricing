@@ -836,6 +836,26 @@ the traffic-generator client. The requests in `api/http/*.http` use
 `{{$auth.token("cognito")}}`; IntelliJ fetches the token once and reuses it. Run the script
 again after the environment was recreated.
 
+### Postman
+
+```bash
+./scripts/postman-env.sh "$ENV"
+```
+
+Writes `api/postman/$ENV.private.postman_environment.json` (git-ignored, `chmod 600`). In
+Postman: Import the collection `api/postman/dynamic-pricing.postman_collection.json` and the
+environment file, select the environment, delete the file. Folder **1. Auth (Cognito)** gets
+the token and saves it as `accessToken`; folders **2. Products**, **3. Events** and
+**4. Health** call the API with it. A request without a valid token stops with a message
+instead of a 401. Step by step: [how-to.md](how-to.md#call-the-api-from-postman).
+
+`api/postman/example.postman_environment.json` shows which variables the environment holds,
+with placeholders only. It is a reference: the real file always comes from `postman-env.sh`,
+because the URLs and the client id change with every deploy and the secret must never be in
+the repository. To fill it by hand instead: `ApiUrl` and `TokenUrl` are outputs of the
+`realtime-dynamic-pricing-<env>` stack, the client id and secret are in Cognito, user pool
+`realtime-dynamic-pricing-<env>`, app client `traffic-generator`.
+
 ## Traffic generator
 
 `traffic/generate.py` simulates shoppers through the API: Zipf-like popularity, related

@@ -1,0 +1,362 @@
+{
+  "info": {
+    "_postman_id": "00000000-0000-0000-0000-000000005eed",
+    "name": "Dynamic Pricing API",
+    "description": "Requests against a deployed environment. Run **1. Auth (Cognito) / Get access token** first: it stores the token in the environment, and every API request sends it as a Bearer token. Create the environment with `./scripts/postman-env.sh <environment>` and import the file it writes. Contract: docs/api/openapi.yaml.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{accessToken}}",
+        "type": "string"
+      }
+    ]
+  },
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// Stops a call with a clear message instead of a 401 when there is no valid token yet.",
+          "if (pm.request.auth && pm.request.auth.type === 'bearer') {",
+          "  const expiresAt = Number(pm.environment.get('accessTokenExpiresAt') || 0);",
+          "  if (!pm.environment.get('accessToken') || Date.now() > expiresAt - 60000) {",
+          "    throw new Error('No valid access token: run \"1. Auth (Cognito) / Get access token\" first.');",
+          "  }",
+          "}"
+        ]
+      }
+    }
+  ],
+  "item": [
+    {
+      "name": "1. Auth (Cognito)",
+      "description": "OAuth2 client credentials against the environment's Cognito token endpoint. Each token request costs about 0.00225 USD; a token lasts an hour, so fetch it once per hour.",
+      "item": [
+        {
+          "name": "Get access token",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Saves the token in the environment for the API requests. Only the current (local) value is",
+                  "// set, so the token is never synced to a Postman workspace. Nothing is printed.",
+                  "pm.test('token issued', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.environment.set('accessToken', body.access_token);",
+                  "pm.environment.set('accessTokenExpiresAt', String(Date.now() + body.expires_in * 1000));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{clientId}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{clientSecret}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/x-www-form-urlencoded"
+              }
+            ],
+            "body": {
+              "mode": "urlencoded",
+              "urlencoded": [
+                {
+                  "key": "grant_type",
+                  "value": "client_credentials"
+                },
+                {
+                  "key": "scope",
+                  "value": "{{scope}}"
+                }
+              ]
+            },
+            "url": {
+              "raw": "{{tokenUrl}}",
+              "host": [
+                "{{tokenUrl}}"
+              ]
+            },
+            "description": "Client id and secret go as HTTP Basic authentication. The response's access_token is saved as accessToken."
+          }
+        }
+      ]
+    },
+    {
+      "name": "2. Products",
+      "item": [
+        {
+          "name": "List all products",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/products",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "products"
+              ]
+            },
+            "description": "The catalogue with current prices. Scope products.read."
+          }
+        },
+        {
+          "name": "One product",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/products/p-001",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "products",
+                "p-001"
+              ]
+            },
+            "description": "One product with its current price."
+          }
+        },
+        {
+          "name": "Trending",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/products/trending?limit=5",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "products",
+                "trending"
+              ],
+              "query": [
+                {
+                  "key": "limit",
+                  "value": "5"
+                }
+              ]
+            },
+            "description": "Highest demand score first; products without demand are left out."
+          }
+        },
+        {
+          "name": "Demand per minute (chart)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/products/p-005/demand?minutes=15",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "products",
+                "p-005",
+                "demand"
+              ],
+              "query": [
+                {
+                  "key": "minutes",
+                  "value": "15"
+                }
+              ]
+            },
+            "description": "Views, carts and orders per minute, 1 to 120 minutes."
+          }
+        },
+        {
+          "name": "Price history (chart)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/products/p-005/price-history?hours=2",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "products",
+                "p-005",
+                "price-history"
+              ],
+              "query": [
+                {
+                  "key": "hours",
+                  "value": "2"
+                }
+              ]
+            },
+            "description": "Price changes, 1 to 168 hours."
+          }
+        },
+        {
+          "name": "Unknown product: 404",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/products/p-999",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "products",
+                "p-999"
+              ]
+            },
+            "description": "Problem detail body (RFC 9457)."
+          }
+        }
+      ]
+    },
+    {
+      "name": "3. Events",
+      "item": [
+        {
+          "name": "Send one view",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "A single event is an array with one element. Scope events.write.",
+            "body": {
+              "mode": "raw",
+              "raw": "[\n  {\n    \"eventId\": \"{{$guid}}\",\n    \"type\": \"view\",\n    \"productId\": \"p-007\",\n    \"sessionId\": \"s-postman\",\n    \"occurredAt\": \"{{$isoTimestamp}}\"\n  }\n]",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Send a funnel: view, cart, order",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "Three events of one product and session.",
+            "body": {
+              "mode": "raw",
+              "raw": "[\n  {\n    \"eventId\": \"{{$guid}}\",\n    \"type\": \"view\",\n    \"productId\": \"p-001\",\n    \"sessionId\": \"s-postman-funnel\",\n    \"occurredAt\": \"{{$isoTimestamp}}\"\n  },\n  {\n    \"eventId\": \"{{$guid}}\",\n    \"type\": \"cart\",\n    \"productId\": \"p-001\",\n    \"sessionId\": \"s-postman-funnel\",\n    \"occurredAt\": \"{{$isoTimestamp}}\"\n  },\n  {\n    \"eventId\": \"{{$guid}}\",\n    \"type\": \"order\",\n    \"productId\": \"p-001\",\n    \"sessionId\": \"s-postman-funnel\",\n    \"occurredAt\": \"{{$isoTimestamp}}\"\n  }\n]",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Invalid event type: 400",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events"
+              ]
+            },
+            "description": "Problem detail body listing the invalid field.",
+            "body": {
+              "mode": "raw",
+              "raw": "[\n  {\n    \"eventId\": \"{{$guid}}\",\n    \"type\": \"wishlist\",\n    \"productId\": \"p-001\",\n    \"sessionId\": \"s-postman-bad\",\n    \"occurredAt\": \"{{$isoTimestamp}}\"\n  }\n]",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "4. Health",
+      "item": [
+        {
+          "name": "Health (no token)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/actuator/health",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "actuator",
+                "health"
+              ]
+            },
+            "description": "The only endpoint without a token.",
+            "auth": {
+              "type": "noauth"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

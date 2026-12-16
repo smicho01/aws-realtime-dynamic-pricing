@@ -114,10 +114,14 @@ Client secrets never leave AWS through the stack and never land in the repositor
   never as a command-line argument, so it does not show up in the process list. `curl` gets
   credentials and tokens through `--config -` on stdin.
 - Scripts never print a secret or a token. `check-auth.sh` prints only claims and status codes.
-- The one exception is `scripts/http-client-env.sh`, which writes the secret of the
-  traffic-generator client to `api/http/http-client.private.env.json` for the IntelliJ HTTP
-  Client. That file is git-ignored (the script refuses to write it otherwise) and readable by
-  its owner only (`chmod 600`).
+- The two exceptions are `scripts/http-client-env.sh` and `scripts/postman-env.sh`, which write
+  the secret of the traffic-generator client to a file for the IntelliJ HTTP Client
+  (`api/http/http-client.private.env.json`) or for import into Postman
+  (`api/postman/<environment>.private.postman_environment.json`, the secret marked as a secret
+  variable). Both files are git-ignored (the scripts refuse to write them otherwise) and
+  readable by their owner only (`chmod 600`). The Postman file is meant to be deleted after the
+  import, and the environment kept in a private workspace. The Postman collection stores the
+  access token only as a local current value, never as a synced initial value.
 - `.env*` and key files are git-ignored. The full git history has been checked for secrets.
 
 ## The demo UI: no secret or token in the browser
