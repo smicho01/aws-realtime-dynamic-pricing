@@ -657,7 +657,12 @@ Sub-steps:
   rule set, body size rule in count mode), token bucket per `client_id` in the API (600 a
   minute, bursts of 100), OpenAPI contract 2.1 with `429` on every operation, traffic generator
   waits for `Retry-After`, two dashboard widgets, `check-tls.sh` checks the web ACL. No new
-  alarm (9 of 10 free alarms used).
+  alarm (9 of 10 free alarms used). Verified on np: web ACL attached, 300 fast calls as one
+  client gave 123 × `200` and 177 × `429`, `200` again after `Retry-After`. 23c2: WAF explained
+  in English and Polish (`docs/waf/`), `scripts/check-rate-limits.sh` (managed rules, per-client
+  limit, optional per-address limit). 23c3: `destroy.sh` removes the ACM validation CNAME that
+  CloudFormation leaves in the zone (seen after `destroy.sh np`), `--bootstrap` removes any left
+  before deleting the zone.
 - **23d `pr` once.** Deploy `pr`, show the protected flow (TLS, auth, limits, alarms),
   destroy.
 - **23e Fresh clone and final docs.** Follow `docs/deployment.md` from a clean clone, final

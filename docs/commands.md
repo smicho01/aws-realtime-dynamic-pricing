@@ -788,6 +788,13 @@ aws xray get-trace-summaries \
 ## Web firewall
 
 The web ACL `realtime-dynamic-pricing-$ENV-api` sits in front of the API load balancer (ADR 0017).
+What it is, every rule, what it protects against and how to test it:
+[docs/waf/waf_en.md](waf/waf_en.md) ([PL](waf/waf_pl.md)).
+
+```bash
+./scripts/check-rate-limits.sh "$ENV"        # managed rules (403), per-client limit (429, Retry-After)
+./scripts/check-rate-limits.sh "$ENV" waf    # also the limit per address: blocks YOUR address for 5-10 minutes
+```
 
 ```bash
 export WEB_ACL_NAME="realtime-dynamic-pricing-$ENV-api"

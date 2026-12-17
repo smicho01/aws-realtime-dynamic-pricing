@@ -169,6 +169,7 @@ Details in [docs/deployment.md](docs/deployment.md).
 - [docs/integration.md](docs/integration.md): how a real shop plugs in (events, prices, price_changed)
 - [docs/security.md](docs/security.md): how the API is secured (Cognito JWT, scopes, secrets), other controls, known gaps
 - [docs/tracing/](docs/tracing/): X-Ray Trace Map snapshots, each element explained (EN, PL)
+- [docs/waf/](docs/waf/waf_en.md): web firewall and rate limits, what each rule stops and how to test it (EN, [PL](docs/waf/waf_pl.md))
 
 ## Origins
 

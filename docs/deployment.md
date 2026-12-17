@@ -244,7 +244,8 @@ Two layers keep any caller from flooding the API (ADR 0017):
 
 What was blocked and why: the dashboard widgets "Web firewall" and "API through the load
 balancer", and sampled requests in the WAF console (web ACL, Sampled requests: rule, address,
-path). Commands: [commands reference](commands.md#web-firewall). No alarm: the account's ten
+path). Commands: [commands reference](commands.md#web-firewall). Full explanation, protections,
+limits and tests: [docs/waf/waf_en.md](waf/waf_en.md) ([PL](waf/waf_pl.md)). No alarm: the account's ten
 free alarms are in use, and a block is the firewall doing its job.
 
 ## Opening the API to a shop
@@ -699,6 +700,19 @@ There is no undo. It empties the data bucket before deleting the stack. Firehose
 deliver its last buffered file after that (the pricing function publishes changes every
 minute even without traffic); the bucket then fails to delete, and the script empties it once
 more and deletes the stack again.
+
+The certificate's DNS validation record (`CNAME _<token>.api.<env>.<zone>` pointing to
+`acm-validations.aws`) is created by CloudFormation for ACM but not deleted with the stack.
+`destroy.sh` removes it after the stack is gone, and `--bootstrap` removes any left in the zone
+before deleting it (Route 53 refuses to delete a zone that still holds records). After a
+destroy the zone holds only its `NS` and `SOA` records:
+
+```bash
+aws route53 list-resource-record-sets --hosted-zone-id "$(aws cloudformation describe-stacks \
+  --stack-name realtime-dynamic-pricing-bootstrap \
+  --query "Stacks[0].Outputs[?OutputKey=='DnsZoneId'].OutputValue" --output text)" \
+  --query "ResourceRecordSets[].[Type,Name]" --output table
+```
 
 ## Working session routine
 

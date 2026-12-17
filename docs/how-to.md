@@ -59,6 +59,7 @@ The bootstrap stack (artifacts bucket, budget, alerts topic, DNS zone) stays and
 |---|---|---|
 | Build, unit and integration tests, lint | `./scripts/check.sh` | `All checks passed.` |
 | HTTPS, certificate, TLS versions, no plain HTTP, admitted range, web firewall | `./scripts/check-tls.sh np` | `All checks passed.` |
+| Web firewall rules and per-client limit (`waf` as 2nd argument also tests the per-address limit and blocks you for 5-10 min) | `./scripts/check-rate-limits.sh np` | `All checks passed.` |
 | Tokens and API authentication end to end | `./scripts/check-auth.sh np` | every line `OK` |
 | Health from inside the VPC | `./scripts/probe-api.sh np` | a healthy API |
 | Access control as an outsider sees it | `./scripts/probe-api.sh np security` | every attempt `BLOCKED` |
@@ -183,6 +184,7 @@ Details: [deployment.md, Environments](deployment.md#environments).
 ## Remove everything
 
 1. `./scripts/destroy.sh np` (and `pr` if it exists).
-2. `./scripts/destroy.sh --bootstrap`: artifacts bucket, budget, alerts topic and DNS zone.
+2. `./scripts/destroy.sh --bootstrap`: artifacts bucket, budget, alerts topic and DNS zone
+   (with any certificate validation records left in it).
 3. Remove the four `NS` records at your registrar. A new bootstrap stack gets a new zone with
    **new** name servers, so after a redeploy the records must be replaced, not kept.

@@ -5,8 +5,10 @@
 # <environment>: empties the data bucket (once it exists) and deletes the environment stack
 #   with everything in it: tables, stream, functions, Firehose, bucket, Glue table, Athena
 #   workgroup, roles, log groups. Empties the bucket again and retries once when Firehose
-#   delivered a last file in the meantime.
-# --bootstrap: deletes the shared bootstrap stack with the artifacts bucket and the budget alert.
+#   delivered a last file in the meantime. Then removes the certificate's DNS validation record,
+#   which ACM creates in the zone and CloudFormation leaves behind.
+# --bootstrap: deletes the shared bootstrap stack with the artifacts bucket, the budget alert
+#   and the DNS zone (after removing any validation records left in it).
 #   Refused while any environment stack still exists.
 #
 # Usage:
@@ -77,6 +79,42 @@ fi
 
 BUCKET=$(stack_output "$STACK" "$BUCKET_OUTPUT")
 
+# ACM DNS validation records (CNAME _<token>.<name> -> *.acm-validations.aws.). CloudFormation
+# creates them for the certificate but does not delete them with the stack, and Route 53 refuses
+# to delete a zone that still holds them. For an environment only the records of its own API
+# hostname are touched; for the bootstrap stack (no environment left) every one in the zone.
+DNS_ZONE_ID=$(stack_output "$BOOTSTRAP_STACK" DnsZoneId)
+DNS_ZONE=$(stack_output "$BOOTSTRAP_STACK" DnsZoneName)
+VALIDATION_SUFFIX=""
+if [[ -n "$DNS_ZONE_ID" && "$DNS_ZONE_ID" != "None" ]]; then
+  if [[ "$DESTROY_BOOTSTRAP" == "true" ]]; then
+    VALIDATION_SUFFIX="${DNS_ZONE%.}."
+  else
+    VALIDATION_SUFFIX="api.${ENVIRONMENT}.${DNS_ZONE%.}."
+  fi
+fi
+
+validation_records() {
+  [[ -n "$VALIDATION_SUFFIX" ]] || { echo "[]"; return; }
+  aws route53 list-resource-record-sets --hosted-zone-id "$DNS_ZONE_ID" --output json \
+    | jq --arg suffix "$VALIDATION_SUFFIX" '[.ResourceRecordSets[]
+        | select(.Type == "CNAME" and (.Name | startswith("_")) and (.Name | endswith($suffix))
+                 and any(.ResourceRecords[]?; .Value | endswith(".acm-validations.aws.")))]'
+}
+
+remove_validation_records() {
+  local records
+  records=$(validation_records)
+  if [[ "$(jq length <<< "$records")" == "0" ]]; then
+    return
+  fi
+  info "Removing certificate validation records from zone ${DNS_ZONE}"
+  aws route53 change-resource-record-sets --hosted-zone-id "$DNS_ZONE_ID" \
+    --change-batch "$(jq '{Changes: [.[] | {Action: "DELETE", ResourceRecordSet: .}]}' <<< "$records")" \
+    > /dev/null
+  jq -r '.[].Name' <<< "$records" | sed 's/^/  removed /'
+}
+
 echo
 echo "${BOLD}The following resources will be PERMANENTLY DELETED:${RESET}"
 echo
@@ -93,6 +131,9 @@ if [[ -n "$BUCKET" && "$BUCKET" != "None" ]]; then
     | awk '/Total Objects:/ {print $3}')
   echo "  ${RED}- all ${OBJECT_COUNT:-0} objects in s3://${BUCKET}${RESET}"
 fi
+validation_records | jq -r '.[].Name' | while read -r record; do
+  echo "  ${RED}- DNS validation record ${record}${RESET}"
+done
 
 danger_banner \
   "DESTROY: stack ${STACK} and all its data will be deleted." \
@@ -122,12 +163,16 @@ delete_stack() {
 # function publishes price changes every minute even without traffic). The bucket then fails
 # to delete while everything else, Firehose included, is already gone. Nothing writes any more
 # at that point, so emptying the bucket once more and deleting again always finishes the job.
+if [[ "$DESTROY_BOOTSTRAP" == "true" ]]; then
+  remove_validation_records
+fi
 empty_bucket
 if ! delete_stack; then
   if [[ -n "$BUCKET" && "$BUCKET" != "None" ]]; then
     warn "Delete failed, most likely files written to the bucket after it was emptied. Retrying once."
     empty_bucket
     if delete_stack; then
+      [[ "$DESTROY_BOOTSTRAP" == "true" ]] || remove_validation_records
       success "Stack ${STACK} deleted."
       exit 0
     fi
@@ -135,4 +180,5 @@ if ! delete_stack; then
   print_failed_events "$STACK"
   exit 1
 fi
+[[ "$DESTROY_BOOTSTRAP" == "true" ]] || remove_validation_records
 success "Stack ${STACK} deleted."

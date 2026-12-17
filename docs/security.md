@@ -283,7 +283,8 @@ product. The product is `busiestProductId` in the `Pricing metrics` lines and `p
   3,000 requests in any 5 minutes and applies three AWS managed rule groups (IP reputation,
   known bad inputs, common web exploits). Behind it, the API gives each client (`client_id` of
   its verified token) a token bucket of 100 requests at once and 600 a minute. Both answer
-  `429` with `Retry-After`. See ADR 0017.
+  `429` with `Retry-After`. See ADR 0017 and the full explanation in
+  [waf/waf_en.md](waf/waf_en.md) ([PL](waf/waf_pl.md)).
 - **Network**: the load balancer accepts 443 only from one allowed address range set at
   deploy time. The instance has no inbound rule for the internet: port 8080 is open only to
   the load balancer and the probe, by security group. No SSH port: shell access goes through
