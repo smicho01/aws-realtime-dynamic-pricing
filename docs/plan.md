@@ -673,7 +673,10 @@ Sub-steps:
   everything after `PROTECT_DATA=false`.
 - **23e Fresh clone and final docs.** Follow `docs/deployment.md` from a clean clone, final
   README, ADR review, diagram. Added before it: `docs/scaling/` (EN, PL), the bottlenecks,
-  their signals and the parameter and structural changes that remove them.
+  their signals and the parameter and structural changes that remove them. Final docs: README
+  status v1.0, operations section (alarms, dashboard, tracing, probe, scaling), WAF in the
+  architecture sketch and the draw.io diagram, the outdated target diagram removed, ADR 0012
+  note, security.md "Known limits" with the way to close each.
 - **23f Tag `v1.0`** and a GitHub release.
 
 ---

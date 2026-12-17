@@ -47,6 +47,7 @@ per calling system, short-lived signed tokens, scopes).
   with a token of their own. CORS stays configured but no current caller needs it.
 - Contract version 2.0: every operation now requires a bearer token.
 - The API still speaks plain HTTP, so a token could be read on the way to EC2. Tokens expire
-  within an hour, but TLS in front of the API remains a must before `pr`.
+  within an hour, but TLS in front of the API remains a must before `pr`. (Resolved by
+  [ADR 0016](0016-https-with-acm-and-a-load-balancer.md): HTTPS only, since step 23b.)
 - Revoking a client means deleting or rotating it in Cognito; issued tokens stay valid until
   they expire (at most an hour).

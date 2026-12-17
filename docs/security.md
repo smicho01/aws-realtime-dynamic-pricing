@@ -312,12 +312,18 @@ product. The product is `busiestProductId` in the `Pricing metrics` lines and `p
 - **Dependencies**: `npm audit` of the UI is clean.
 - **Cost guard**: an AWS Budget alert on the account limits the damage of abuse or mistakes.
 
-## Known gaps
+## Known limits
 
-Open items, fixed step by step before a production release:
+Accepted for v1.0, with the way to close each if the use case needs it:
 
 - **Revocation**: deleting or rotating an app client stops new tokens, but tokens already
-  issued stay valid until they expire (at most an hour).
+  issued stay valid until they expire (at most an hour). Shorter token lifetimes (down to 5
+  minutes) narrow the window.
+- **Distributed floods under the per-address limit**: the security group admits only the
+  shop's address range, which keeps this out; an API open to the whole internet would add AWS
+  Shield Advanced. See [waf/waf_en.md](waf/waf_en.md#what-it-does-not-protect-against).
+- **One API instance**: a single point of failure and the first scaling limit; an Auto Scaling
+  group across two zones removes both. See [scaling/scaling_en.md](scaling/scaling_en.md).
 
 ## Reporting a problem
 

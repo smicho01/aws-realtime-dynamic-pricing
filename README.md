@@ -24,17 +24,18 @@ taxi fares at rush hour.
 In one line: **shopper events → demand counts → a price decision every minute, with guardrails
 → an audit trail of every change.**
 
-![Architecture of the current build](docs/diagrams/architecture-current.png)
+![Architecture of v1.0](docs/diagrams/architecture-current.png)
 
-*The current build. The planned final version is in
-[docs/diagrams/architecture-target.drawio](docs/diagrams/architecture-target.drawio).*
+*Architecture of v1.0, source in
+[docs/diagrams/architecture-current.drawio](docs/diagrams/architecture-current.drawio).*
 
 **Animated walk-through:** [how demand shapes prices](https://smicho01.github.io/aws-realtime-dynamic-pricing/demo-animation/pricing-demo-animation.html),
 step by step through the real flow: an order surge, a bot attack that moves nothing, a quiet
 period that brings the price back, and the analytics path. A single HTML file with no
 dependencies, in [docs/demo-animation/](docs/demo-animation/pricing-demo-animation.html).
 
-> **Status:** under construction. The build follows [docs/plan.md](docs/plan.md), one small step at a time.
+> **Status:** v1.0. Built step by step along [docs/plan.md](docs/plan.md); the next planned
+> phase (v1.1) adds ML-based anomaly detection on the demand metrics.
 
 ## The business story
 
@@ -55,9 +56,9 @@ product's normal level. The price follows the score, but only inside guardrails:
 | Repeat views and carts | count once per session, product and 15 minutes |
 | Anomaly guard | from 2 x the normal demand, a rise needs at least 5 % of the score from orders |
 
-These are the real rules, used in `pr`. In `np` the pricing runs in **demo mode**: 1 minute
-cooldown and 10 % steps, so a burst of demand shows on the price within minutes instead of an
-hour. Floor, ceiling and the demand score stay the same.
+These are the production rules, used in `pr`. `np` runs a faster mode (`PricingMode: demo`):
+1 minute cooldown and 10 % steps, so a change in demand shows on the price within minutes when
+testing. Floor, ceiling and the demand score stay the same.
 
 **Every customer sees the same price.** Prices depend on demand for a product, never on who is
 looking at it. There is no per-user personalisation.
@@ -83,6 +84,7 @@ reason, so a SQL query can answer "why did this product cost 12 % more at 14:32?
                  |  POST /events  (view / cart / order)
                  v
      https://api.<env>.<zone>   Route 53 -> Application Load Balancer (TLS, ACM certificate)
+                 |                          + AWS WAF (rate limit per address, managed rules)
                  |  HTTP inside the VPC, port 8080 open only to the load balancer
                  v
      +-----------------------+   PutRecords (key=productId)   +--------------------------+
@@ -116,11 +118,26 @@ every address and blocks common attacks, and the API limits every client by its 
 Pricing runs on a schedule rather than on the stream: when interest falls there are no events,
 and a stream-triggered function would never run to bring the price back down.
 
+## Operations
+
+- **Alarms by email** (SNS): Lambda errors, dead-letter queue, stream lag, API health, a
+  security breach found by the probe, demand spikes and held rises. What to do for each:
+  [deployment.md, runbook](docs/deployment.md#alarms-and-alerts).
+- **Dashboard** per environment: traffic, prices, demand, Lambda health, firewall blocks.
+- **Tracing** with OpenTelemetry and AWS X-Ray, from the API through Kinesis to the Lambdas
+  ([snapshots](docs/tracing/)).
+- **Security probe**: a Lambda inside the VPC attacks the API every 6 hours (no token, forged
+  and expired tokens, `alg: none`, foreign origin, ...) and raises an alarm if anything gets
+  through ([ADR 0014](docs/adr/0014-observability-in-free-tiers-with-opentelemetry-and-a-live-probe.md)).
+- **Scaling**: what grows by itself, the bottlenecks in the order they are reached and how to
+  remove each ([docs/scaling/](docs/scaling/scaling_en.md)).
+
 ## Tech stack
 
 - Java 21, Spring Boot, AWS SDK for Java v2 (API and Lambdas)
 - Python 3 (traffic generator)
-- AWS: Kinesis Data Streams, Lambda, DynamoDB, SQS, Amazon Data Firehose, S3, Glue, Athena, EC2, SSM, Cognito, Elastic Load Balancing, Certificate Manager, Route 53, WAF
+- AWS: Kinesis Data Streams, Lambda, DynamoDB, SQS, Amazon Data Firehose, S3, Glue, Athena, EC2, SSM, Cognito, Elastic Load Balancing, Certificate Manager, Route 53, WAF, CloudWatch, SNS, EventBridge Scheduler, X-Ray
+- OpenTelemetry (API and Lambdas)
 - Spring Security OAuth2 resource server (JWT), React + Vite demo UI
 - CloudFormation, deployed with bash scripts that show a Terraform-style plan before applying
 - JUnit 5, Testcontainers, LocalStack
@@ -128,7 +145,7 @@ and a stream-triggered function would never run to bring the price back down.
 ## Repository layout
 
 ```
-api/            Spring Boot API: catalogue, events, trending
+api/            Spring Boot API: catalogue, events, trending; Postman collection in api/postman/
 pricing-core/   Pricing rules and guardrails, plain Java, no AWS dependencies
 lambdas/        Lambda functions: demand-counter, pricing, api-probe
 traffic/        Traffic generator simulating shoppers
@@ -147,6 +164,8 @@ export DNS_ZONE_NAME=pricing.example.com    # DNS zone for the API hostname (doc
 ./scripts/deploy.sh np                      # plan, approve with "yes", apply
 ./scripts/check-dns.sh                      # once: NS records to add at your registrar
 ./scripts/check-auth.sh np                  # tokens and API authentication end to end
+./scripts/check-tls.sh np                   # HTTPS, certificate, TLS versions, web firewall
+./scripts/check-rate-limits.sh np           # firewall rules and per-client limit
 ./scripts/generate-traffic.sh np --hot-product p-007   # simulated shoppers
 ./scripts/generate-traffic.sh np --bot-product p-019 --bot-rotate-sessions   # a bot: price held, alarm email
 ./scripts/run-ui.sh np                      # demo UI on http://localhost:5173
@@ -167,7 +186,7 @@ Details in [docs/deployment.md](docs/deployment.md).
 - [docs/api/openapi.yaml](docs/api/openapi.yaml): API contract (OpenAPI 3.1), also served at `/v3/api-docs` and `/swagger-ui.html` (not in pr)
 - [docs/adr/](docs/adr/): architecture decision records
 - [docs/integration.md](docs/integration.md): how a real shop plugs in (events, prices, price_changed)
-- [docs/security.md](docs/security.md): how the API is secured (Cognito JWT, scopes, secrets), other controls, known gaps
+- [docs/security.md](docs/security.md): how the API is secured (Cognito JWT, scopes, secrets), other controls, known limits
 - [docs/tracing/](docs/tracing/): X-Ray Trace Map snapshots, each element explained (EN, PL)
 - [docs/waf/](docs/waf/waf_en.md): web firewall and rate limits, what each rule stops and how to test it (EN, [PL](docs/waf/waf_pl.md))
 - [docs/scaling/](docs/scaling/scaling_en.md): bottlenecks in the order they are reached, how to spot them and what to change (EN, [PL](docs/scaling/scaling_pl.md))
