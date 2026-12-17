@@ -279,6 +279,11 @@ product. The product is `busiestProductId` in the `Pricing metrics` lines and `p
   is closed, so a misconfigured `http://` client fails before sending a token. The traffic
   generator and the demo UI proxy refuse a plain `http://` API URL unless it is localhost.
   The hop from the load balancer to the instance is HTTP inside the VPC. See ADR 0016.
+- **Web firewall and rate limits**: AWS WAF on the load balancer limits every address to
+  3,000 requests in any 5 minutes and applies three AWS managed rule groups (IP reputation,
+  known bad inputs, common web exploits). Behind it, the API gives each client (`client_id` of
+  its verified token) a token bucket of 100 requests at once and 600 a minute. Both answer
+  `429` with `Retry-After`. See ADR 0017.
 - **Network**: the load balancer accepts 443 only from one allowed address range set at
   deploy time. The instance has no inbound rule for the internet: port 8080 is open only to
   the load balancer and the probe, by security group. No SSH port: shell access goes through
@@ -310,9 +315,6 @@ product. The product is `busiestProductId` in the `Pricing metrics` lines and `p
 
 Open items, fixed step by step before a production release:
 
-- **Rate limiting**: not yet in place. Fake demand cannot move prices (see
-  [Fake demand](#fake-demand)), but a client could still send many events and add cost.
-  Planned per client before `pr`.
 - **Revocation**: deleting or rotating an app client stops new tokens, but tokens already
   issued stay valid until they expire (at most an hour).
 

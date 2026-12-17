@@ -1,5 +1,9 @@
 package com.severinu.dynamicpricing.security;
 
+import com.severinu.dynamicpricing.ratelimit.ClientRateLimitFilter;
+import com.severinu.dynamicpricing.ratelimit.ClientRateLimiter;
+import com.severinu.dynamicpricing.ratelimit.RateLimitProperties;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -10,7 +14,10 @@ import org.springframework.security.config.annotation.web.configurers.AbstractHt
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.SupplierJwtDecoder;
+import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter;
 import org.springframework.security.web.SecurityFilterChain;
+
+import java.time.Clock;
 
 /**
  * The API as an OAuth2 resource server: every business endpoint needs a Cognito access token
@@ -25,13 +32,21 @@ import org.springframework.security.web.SecurityFilterChain;
  *
  * <p>Stateless: no session, no cookie, so no CSRF protection is needed. CORS runs before the
  * token check, so a browser preflight gets its answer without a token.
+ *
+ * <p>Right after the token check, each client is held to its request limit (429 above it).
  */
 @Configuration
-@EnableConfigurationProperties(AuthProperties.class)
+@EnableConfigurationProperties({AuthProperties.class, RateLimitProperties.class})
 public class SecurityConfig {
 
     @Bean
-    public SecurityFilterChain apiSecurity(HttpSecurity http) throws Exception {
+    public SecurityFilterChain apiSecurity(HttpSecurity http, RateLimitProperties rateLimit,
+                                           ObjectProvider<Clock> clockProvider) throws Exception {
+        if (rateLimit.enabled()) {
+            Clock clock = clockProvider.getIfAvailable(Clock::systemUTC);
+            http.addFilterAfter(new ClientRateLimitFilter(new ClientRateLimiter(rateLimit, clock), clock),
+                    BearerTokenAuthenticationFilter.class);
+        }
         return http
                 .csrf(AbstractHttpConfigurer::disable)
                 .cors(Customizer.withDefaults())

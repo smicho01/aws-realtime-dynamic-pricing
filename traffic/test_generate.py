@@ -189,6 +189,18 @@ class SendEventsTest(unittest.TestCase):
         self.assertEqual(stats.rejected_events, 0)
         self.assertEqual({batch[0]["eventId"] for batch in FakeApi.bodies}, {events[0]["eventId"]})
 
+    def test_429_waits_for_retry_after_and_sends_the_same_batch_again(self):
+        FakeApi.planned_statuses = [429, 202]
+        stats = MinuteStats()
+        events = [generate.shopper_event("view", PRODUCTS[0], "s-1", NOW)]
+
+        self.client.send_events(events, stats)
+
+        self.assertEqual(stats.requests, 2)
+        self.assertEqual(stats.rate_limited, 1)
+        self.assertEqual(stats.rejected_events, 0)
+        self.assertEqual({batch[0]["eventId"] for batch in FakeApi.bodies}, {events[0]["eventId"]})
+
     def test_400_is_not_retried(self):
         FakeApi.planned_statuses = [400]
         stats = MinuteStats()

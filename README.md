@@ -109,7 +109,9 @@ client (OAuth2 client credentials), with scopes per endpoint group; no secret or
 reaches a browser ([ADR 0012](docs/adr/0012-api-authentication-with-cognito-client-credentials.md)).
 The API is served only over HTTPS on the project's own domain; the TLS private key is held by
 AWS Certificate Manager and never touches a machine we run
-([ADR 0016](docs/adr/0016-https-with-acm-and-a-load-balancer.md)).
+([ADR 0016](docs/adr/0016-https-with-acm-and-a-load-balancer.md)). AWS WAF in front of it limits
+every address and blocks common attacks, and the API limits every client by its token
+([ADR 0017](docs/adr/0017-rate-limits-at-the-edge-and-per-client.md)).
 
 Pricing runs on a schedule rather than on the stream: when interest falls there are no events,
 and a stream-triggered function would never run to bring the price back down.
@@ -118,7 +120,7 @@ and a stream-triggered function would never run to bring the price back down.
 
 - Java 21, Spring Boot, AWS SDK for Java v2 (API and Lambdas)
 - Python 3 (traffic generator)
-- AWS: Kinesis Data Streams, Lambda, DynamoDB, SQS, Amazon Data Firehose, S3, Glue, Athena, EC2, SSM, Cognito, Elastic Load Balancing, Certificate Manager, Route 53
+- AWS: Kinesis Data Streams, Lambda, DynamoDB, SQS, Amazon Data Firehose, S3, Glue, Athena, EC2, SSM, Cognito, Elastic Load Balancing, Certificate Manager, Route 53, WAF
 - Spring Security OAuth2 resource server (JWT), React + Vite demo UI
 - CloudFormation, deployed with bash scripts that show a Terraform-style plan before applying
 - JUnit 5, Testcontainers, LocalStack

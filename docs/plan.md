@@ -652,7 +652,12 @@ Sub-steps:
   GitHub Pages from `docs/` (`docs/.nojekyll`: files served as they are). `docs/index.html` is the landing page of the site. 23b6: Postman collection (`api/postman/`, a Cognito token folder and API folders sharing the token through the environment) and `scripts/postman-env.sh`.
 - **23c Rate limiting.** Per IP at the edge (AWS WAF rate-based rule and AWS managed rules)
   and per client in the API (keyed by the token's client id, `429` with `Retry-After`).
-  ADR 0017.
+  ADR 0017. Built: web ACL on the load balancer (3,000 requests per address in 5 minutes,
+  answered with `429` and `Retry-After: 60`; IP reputation, known bad inputs and the common
+  rule set, body size rule in count mode), token bucket per `client_id` in the API (600 a
+  minute, bursts of 100), OpenAPI contract 2.1 with `429` on every operation, traffic generator
+  waits for `Retry-After`, two dashboard widgets, `check-tls.sh` checks the web ACL. No new
+  alarm (9 of 10 free alarms used).
 - **23d `pr` once.** Deploy `pr`, show the protected flow (TLS, auth, limits, alarms),
   destroy.
 - **23e Fresh clone and final docs.** Follow `docs/deployment.md` from a clean clone, final

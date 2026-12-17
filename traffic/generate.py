@@ -48,6 +48,7 @@ from datetime import datetime, timezone
 
 MAX_EVENTS_PER_REQUEST = 500
 SEND_INTERVAL_SECONDS = 5
+MAX_RETRY_AFTER_SECONDS = 30
 RETRY_DELAYS_SECONDS = (1, 2, 4)
 REQUEST_TIMEOUT_SECONDS = 10
 TOKEN_REFRESH_MARGIN_SECONDS = 300
@@ -78,6 +79,7 @@ class MinuteStats:
     requests: int = 0
     retries: int = 0
     rejected_events: int = 0
+    rate_limited: int = 0
     bot_views: int = 0
 
 
@@ -230,7 +232,8 @@ class ApiClient:
 
     def send_events(self, events: list[dict], stats: MinuteStats) -> None:
         """Sends one batch. 503 and network errors are retried with the same event ids, so a
-        retry never counts twice; 400 means the batch itself is wrong and is not retried."""
+        retry never counts twice; 429 waits for its Retry-After first; 400 means the batch itself
+        is wrong and is not retried."""
         body = json.dumps(events).encode()
         for attempt, delay in enumerate((0,) + RETRY_DELAYS_SECONDS):
             if delay:
@@ -244,6 +247,10 @@ class ApiClient:
                     return
             except urllib.error.HTTPError as error:
                 with error:
+                    if error.code == 429:
+                        stats.rate_limited += 1
+                        time.sleep(min(int(error.headers.get("Retry-After") or 1), MAX_RETRY_AFTER_SECONDS))
+                        continue
                     if error.code != 503:
                         print(f"  ! {error.code} for a batch of {len(events)}: {error.read().decode()[:200]}",
                               file=sys.stderr)
@@ -263,7 +270,7 @@ def print_minute(minute_start: datetime, stats: MinuteStats, watched: str | None
     top = ", ".join(f"{product} {count}" for product, count in stats.events_by_product.most_common(3))
     line = (f"{minute_start:%H:%M} | sessions {stats.sessions:4d} | view {types['view']:5d} "
             f"cart {types['cart']:4d} order {types['order']:3d} | requests {stats.requests:3d} "
-            f"retries {stats.retries} rejected {stats.rejected_events} | top: {top}")
+            f"retries {stats.retries} rate-limited {stats.rate_limited} rejected {stats.rejected_events} | top: {top}")
     if stats.bot_views:
         line += f" | bot views {stats.bot_views}"
     if watched_price is not None:

@@ -27,6 +27,7 @@ export BOOTSTRAP_STACK=realtime-dynamic-pricing-bootstrap
 - [Data lake](#data-lake)
 - [Alarms](#alarms)
 - [Tracing (X-Ray)](#tracing-x-ray)
+- [Web firewall](#web-firewall)
 - [API authentication (Cognito)](#api-authentication-cognito)
 - [Traffic generator](#traffic-generator)
 - [Demo UI](#demo-ui)
@@ -784,6 +785,68 @@ aws xray get-trace-summaries \
   --query "TraceSummaries[].[Id, Duration]" --output table
 ```
 
+## Web firewall
+
+The web ACL `realtime-dynamic-pricing-$ENV-api` sits in front of the API load balancer (ADR 0017).
+
+```bash
+export WEB_ACL_NAME="realtime-dynamic-pricing-$ENV-api"
+export WEB_ACL_ID=$(aws wafv2 list-web-acls --scope REGIONAL \
+  --query "WebACLs[?Name=='$WEB_ACL_NAME'].Id" --output text)
+```
+
+### Show the rules and their order
+
+```bash
+aws wafv2 get-web-acl --scope REGIONAL --name "$WEB_ACL_NAME" --id "$WEB_ACL_ID" \
+  --query "WebACL.Rules[].[Priority, Name, Statement.RateBasedStatement.Limit]" --output table
+```
+
+### Which addresses the rate limit blocks right now
+
+```bash
+aws wafv2 get-rate-based-statement-managed-keys --scope REGIONAL \
+  --web-acl-name "$WEB_ACL_NAME" --web-acl-id "$WEB_ACL_ID" --rule-name rate-limit-per-ip
+```
+
+### Sampled requests: what was blocked, by which rule
+
+Up to 100 requests of the last 3 hours that matched a rule (free, no request logging needed):
+
+```bash
+for rule in rate-limit-per-ip aws-ip-reputation aws-known-bad-inputs aws-common; do
+  echo "== $rule"
+  aws wafv2 get-sampled-requests --scope REGIONAL \
+    --web-acl-arn "$(aws wafv2 get-web-acl --scope REGIONAL --name "$WEB_ACL_NAME" --id "$WEB_ACL_ID" --query WebACL.ARN --output text)" \
+    --rule-metric-name "$rule" \
+    --time-window StartTime=$(( $(date +%s) - 3 * 3600 )),EndTime=$(date +%s) \
+    --max-items 100 \
+    --query "SampledRequests[].[Action, Request.ClientIP, Request.Method, Request.URI, RuleNameWithinRuleGroup]" \
+    --output table
+done
+```
+
+### Requests allowed and blocked in the last hour
+
+```bash
+for metric in AllowedRequests BlockedRequests; do
+  aws cloudwatch get-metric-statistics --namespace AWS/WAFV2 --metric-name "$metric" \
+    --dimensions Name=WebACL,Value="$WEB_ACL_NAME" Name=Region,Value="$AWS_REGION" Name=Rule,Value=ALL \
+    --start-time "$(date -u -v-1H +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '-1 hour' +%Y-%m-%dT%H:%M:%SZ)" \
+    --end-time "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --period 3600 --statistics Sum \
+    --query "[Label, Datapoints[0].Sum]" --output text
+done
+```
+
+### Per-client limit of the API
+
+Warnings in the API log, one per client and minute at most. In a shell on the instance (see
+[Open a shell on the instance](#open-a-shell-on-the-instance-session-manager)):
+
+```bash
+sudo journalctl -u dynamic-pricing-api -o cat --since "-1h" | grep "Rate limit exceeded"
+```
+
 ## API authentication (Cognito)
 
 Every API call except `/actuator/health`, `/actuator/info` and the OpenAPI document needs an
@@ -1092,8 +1155,8 @@ For the IntelliJ HTTP client run `./scripts/http-client-env.sh np` and pick the 
 ```
 
 Health over HTTPS, the ACM certificate, TLS 1.1 refused and 1.2/1.3 accepted, nothing on plain
-HTTP (port 80 of the hostname, port 8080 of the instance), and the address range the load
-balancer admits. Run it from an admitted address. By hand:
+HTTP (port 80 of the hostname, port 8080 of the instance), the address range the load
+balancer admits, and the web firewall with its rate limit. Run it from an admitted address. By hand:
 
 ```bash
 HOST=${API_URL#https://}

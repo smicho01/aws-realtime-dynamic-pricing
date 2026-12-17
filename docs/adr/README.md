@@ -22,5 +22,6 @@ records are not rewritten.
 | [0014](0014-observability-in-free-tiers-with-opentelemetry-and-a-live-probe.md) | Observability in free tiers: alarms, a live probe and OpenTelemetry traces in X-Ray | Accepted |
 | [0015](0015-fake-demand-protection.md) | Fake demand: count once per session, hold rises not backed by orders | Accepted |
 | [0016](0016-https-with-acm-and-a-load-balancer.md) | HTTPS with an ACM certificate on a load balancer, under the project's own domain | Accepted |
+| [0017](0017-rate-limits-at-the-edge-and-per-client.md) | Rate limits in two layers: per address at the edge, per client in the API | Accepted |
 
 Format: context, decision, consequences. One page at most.

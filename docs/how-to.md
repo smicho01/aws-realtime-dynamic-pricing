@@ -58,7 +58,7 @@ The bootstrap stack (artifacts bucket, budget, alerts topic, DNS zone) stays and
 | What | Command | Expect |
 |---|---|---|
 | Build, unit and integration tests, lint | `./scripts/check.sh` | `All checks passed.` |
-| HTTPS, certificate, TLS versions, no plain HTTP, admitted range | `./scripts/check-tls.sh np` | `All checks passed.` |
+| HTTPS, certificate, TLS versions, no plain HTTP, admitted range, web firewall | `./scripts/check-tls.sh np` | `All checks passed.` |
 | Tokens and API authentication end to end | `./scripts/check-auth.sh np` | every line `OK` |
 | Health from inside the VPC | `./scripts/probe-api.sh np` | a healthy API |
 | Access control as an outsider sees it | `./scripts/probe-api.sh np security` | every attempt `BLOCKED` |
@@ -128,7 +128,9 @@ approval prompt.
    [deployment.md, Opening the API to a shop](deployment.md#opening-the-api-to-a-shop).
 5. **Let the shop test.** It follows the checklist in
    [integration.md](integration.md#checklist-for-a-new-shop): token, one event batch, one price
-   read, retries on `503`.
+   read, retries on `503` and `429`. Agree on its peak request rate first: the limits are 600
+   requests a minute per client and 3,000 per address in 5 minutes
+   ([deployment.md](deployment.md#web-firewall-and-rate-limits)).
 6. **Watch the first hour.** The dashboard (`realtime-dynamic-pricing-pr`) shows events and
    price runs; the alarms email if anything breaks.
 
@@ -140,6 +142,13 @@ approval prompt.
 - **See who is admitted**: `./scripts/check-tls.sh <environment>`, last section.
 - **Take a shop's access away**: deploy without `API_ALLOWED_CIDR`, and delete or rotate its app
   client so it gets no new tokens (tokens already issued expire within an hour).
+- **An address gets `429` from the firewall**: it sent more than 3,000 requests in 5 minutes.
+  The block lifts by itself once its rate drops. To see who is blocked and why:
+  [commands.md, Web firewall](commands.md#web-firewall). To raise the limit, change
+  `WafRequestsPerIpPer5Minutes` in `infra/stack.yaml` and deploy.
+- **A client gets `429` from the API**: it went over 600 requests a minute (100 at once). The
+  log says `Rate limit exceeded clientId=...`; the limits are `app.rate-limit` in
+  `api/src/main/resources/application.yml`.
 
 ## Find out why a price changed
 

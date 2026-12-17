@@ -5,7 +5,8 @@
 #   3. TLS 1.1 is refused, TLS 1.2 works, a default client gets TLS 1.3,
 #   4. nothing answers on plain HTTP: neither port 80 of the hostname nor port 8080 of the
 #      instance,
-#   5. which address range the load balancer admits.
+#   5. which address range the load balancer admits,
+#   6. that the web firewall is attached to the load balancer, with its rate limit.
 # Run it from an address the load balancer admits (by default the one that deployed).
 #
 # Usage: ./scripts/check-tls.sh <environment>
@@ -28,9 +29,12 @@ HOST=${API_URL#https://}
 INSTANCE_ID=$(stack_output "$MAIN_STACK" ApiInstanceId)
 INSTANCE_IP=$(aws ec2 describe-instances --instance-ids "$INSTANCE_ID" --region "$REGION" \
   --query "Reservations[0].Instances[0].PublicIpAddress" --output text)
-LOAD_BALANCER_GROUP=$(aws cloudformation describe-stack-resource --stack-name "$MAIN_STACK" \
-  --logical-resource-id LoadBalancerSecurityGroup --region "$REGION" \
-  --query StackResourceDetail.PhysicalResourceId --output text)
+stack_resource() {
+  aws cloudformation describe-stack-resource --stack-name "$MAIN_STACK" --logical-resource-id "$1" \
+    --region "$REGION" --query StackResourceDetail.PhysicalResourceId --output text
+}
+LOAD_BALANCER_GROUP=$(stack_resource LoadBalancerSecurityGroup)
+LOAD_BALANCER_ARN=$(stack_resource ApiLoadBalancer)
 
 failures=0
 pass() { success "  OK    $*"; }
@@ -88,6 +92,17 @@ info "5. Who may connect (load balancer, port 443)"
 aws ec2 describe-security-groups --group-ids "$LOAD_BALANCER_GROUP" --region "$REGION" \
   --query "SecurityGroups[0].IpPermissions[].IpRanges[].[CidrIp, Description]" --output text \
   | sed 's/^/        /'
+
+info "6. Web firewall"
+web_acl=$(aws wafv2 get-web-acl-for-resource --resource-arn "$LOAD_BALANCER_ARN" --region "$REGION" \
+  --query "WebACL.[Name, Rules[?Name=='rate-limit-per-ip'].Statement.RateBasedStatement.Limit | [0]]" \
+  --output text 2>/dev/null)
+if [[ -n "$web_acl" && "$web_acl" != "None" ]]; then
+  read -r acl_name rate_limit <<<"$web_acl"
+  pass "web ACL ${acl_name} attached, at most ${rate_limit} requests per address in 5 minutes"
+else
+  fail "no web ACL attached to the load balancer"
+fi
 
 echo
 if [[ "$failures" -eq 0 ]]; then

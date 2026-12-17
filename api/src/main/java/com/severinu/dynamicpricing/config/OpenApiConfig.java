@@ -2,6 +2,7 @@ package com.severinu.dynamicpricing.config;
 
 import io.swagger.v3.oas.models.Components;
 import io.swagger.v3.oas.models.OpenAPI;
+import io.swagger.v3.oas.models.headers.Header;
 import io.swagger.v3.oas.models.info.Info;
 import io.swagger.v3.oas.models.media.Content;
 import io.swagger.v3.oas.models.media.IntegerSchema;
@@ -13,6 +14,7 @@ import io.swagger.v3.oas.models.responses.ApiResponse;
 import io.swagger.v3.oas.models.security.SecurityRequirement;
 import io.swagger.v3.oas.models.security.SecurityScheme;
 import io.swagger.v3.oas.models.servers.Server;
+import org.springdoc.core.customizers.OpenApiCustomizer;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
@@ -22,7 +24,8 @@ import java.util.List;
  * Describes the API as an OpenAPI document, the contract a shop integrates against.
  *
  * <p>springdoc builds the paths and schemas from the controllers and records; this class adds
- * what it cannot know: the contract version and the two error responses every endpoint shares.
+ * what it cannot know: the contract version, the shared error responses, and the 429 that every
+ * operation can answer when its client goes over the request limit.
  * The contract version is not the application version: it changes only when the contract
  * changes, the major number only when a change breaks existing clients.
  *
@@ -38,7 +41,9 @@ public class OpenApiConfig {
     public static final String PRODUCT_NOT_FOUND = "#/components/responses/ProductNotFound";
     public static final String INVALID_REQUEST = "#/components/responses/InvalidRequest";
 
-    static final String CONTRACT_VERSION = "2.0";
+    public static final String TOO_MANY_REQUESTS = "#/components/responses/TooManyRequests";
+
+    static final String CONTRACT_VERSION = "2.1";
 
     private static final String BEARER_AUTH = "bearerAuth";
 
@@ -62,7 +67,11 @@ public class OpenApiConfig {
                                 `dynamic-pricing-api/products.read` for GET /products/**, \
                                 `dynamic-pricing-api/events.write` for POST /events. A token is valid \
                                 for an hour: fetch it once and reuse it. See docs/integration.md in \
-                                the repository."""))
+                                the repository.
+
+                                Each client has a request limit. Above it the API answers 429 with a \
+                                Retry-After header (seconds); wait that long, then retry the same \
+                                request (event ids make a retried batch safe)."""))
                 .addSecurityItem(new SecurityRequirement().addList(BEARER_AUTH))
                 .servers(List.of(new Server().url("/").description("The API that served this document")))
                 .components(new Components()
@@ -74,7 +83,19 @@ public class OpenApiConfig {
                         .addSchemas("Problem", problemSchema())
                         .addResponses("ProductNotFound", problemResponse("The product does not exist."))
                         .addResponses("InvalidRequest", problemResponse(
-                                "The request is invalid, for example a parameter out of range. Nothing was done.")));
+                                "The request is invalid, for example a parameter out of range. Nothing was done."))
+                        .addResponses("TooManyRequests", problemResponse(
+                                "This client sent more requests than its limit. Nothing was done.")
+                                .addHeaderObject("Retry-After", new Header()
+                                        .description("Seconds to wait before the next request.")
+                                        .schema(new IntegerSchema()))));
+    }
+
+    @Bean
+    public OpenApiCustomizer tooManyRequestsOnEveryOperation() {
+        return openApi -> openApi.getPaths().values().forEach(path -> path.readOperations().forEach(operation ->
+                operation.getResponses().addApiResponse("429",
+                        new ApiResponse().$ref(TOO_MANY_REQUESTS))));
     }
 
     private static Schema<?> problemSchema() {

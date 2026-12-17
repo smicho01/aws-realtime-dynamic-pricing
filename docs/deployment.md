@@ -14,6 +14,7 @@ and change nothing until you approve it.
 - [Deploy](#deploy)
 - [Seed the product catalogue](#seed-the-product-catalogue)
 - [API on EC2](#api-on-ec2)
+- [Web firewall and rate limits](#web-firewall-and-rate-limits)
 - [Opening the API to a shop](#opening-the-api-to-a-shop)
 - [Demand counter Lambda](#demand-counter-lambda)
 - [Pricing Lambda](#pricing-lambda)
@@ -227,6 +228,25 @@ Commands for calling the API, opening a shell and reading logs:
 certificate, TLS versions, no plain HTTP on the hostname or the instance, and the address range
 the load balancer admits.
 
+## Web firewall and rate limits
+
+Two layers keep any caller from flooding the API (ADR 0017):
+
+- **AWS WAF on the load balancer** (web ACL `realtime-dynamic-pricing-<env>-api`): every
+  address may send 3,000 requests in any 5 minutes (stack parameter
+  `WafRequestsPerIpPer5Minutes`); above it the address gets `429` with `Retry-After: 60` until
+  its rate drops. Three AWS managed rule groups block requests from addresses on Amazon's threat
+  list, known bad inputs and common web exploits. The common rule set's body size rule only
+  counts, because an event batch can be bigger than its 8 KB.
+- **Per client in the API**: each app client (token `client_id`) has a bucket of 100 requests at
+  once, refilled at 600 a minute (`app.rate-limit` in `application.yml`). Above it: `429` with
+  `Retry-After`, and one `Rate limit exceeded clientId=...` warning a minute in the API log.
+
+What was blocked and why: the dashboard widgets "Web firewall" and "API through the load
+balancer", and sampled requests in the WAF console (web ACL, Sampled requests: rule, address,
+path). Commands: [commands reference](commands.md#web-firewall). No alarm: the account's ten
+free alarms are in use, and a block is the firewall doing its job.
+
 ## Opening the API to a shop
 
 Two independent gates decide who can use the API:
@@ -251,9 +271,10 @@ without it falls back to your own address and locks the shop out.
 - **Which range**: the outbound addresses of the shop's backend servers (its NAT gateway or
   egress IPs), as narrow as the shop can give. Browsers never call the API directly (see
   [integration.md](integration.md)), so shoppers' addresses do not matter.
-- **The whole internet** (`0.0.0.0/0`): only when the shop cannot give fixed addresses, and only
-  with the web firewall in front of the load balancer (rate limit per address and AWS managed
-  rules, step 23c). Authentication still applies to every call.
+- **The whole internet** (`0.0.0.0/0`): only when the shop cannot give fixed addresses. The web
+  firewall (rate limit per address, AWS managed rules) and the per-client limit then carry the
+  load; authentication still applies to every call. See
+  [Web firewall and rate limits](#web-firewall-and-rate-limits).
 - **One range only** today: the parameter holds a single CIDR block. A shop with several
   ranges needs either a wider block that covers them or a change to the template.
 - **Check who is admitted**: `./scripts/check-tls.sh pr` prints the admitted range in its last
@@ -599,6 +620,8 @@ by default. Open it from the CloudWatch console (Dashboards), or print the link 
 | Records delivered to the data lake | Firehose deliveries to S3 |
 | Fake demand: price rises held | `DemandAnomaliesHeld` per 5 minutes, with the alarm line at 3 |
 | Fake demand: most events of one product | `MaxEventsPerProductPerMinute` per minute, with the alarm line at 200 |
+| Web firewall | requests allowed and blocked by the web ACL, and blocked by the rate limit per address |
+| API through the load balancer | requests, and 4xx (401, 403, 429) and 5xx answered by the API |
 
 The dashboard is part of the environment stack, so it disappears with `destroy` and comes back
 with the next deploy.
@@ -701,7 +724,8 @@ The bootstrap stack stays between sessions. It costs close to nothing.
   the EC2 `t3.small` instance and the Kinesis shard, each roughly 0.02 USD per hour, and the
   load balancer, roughly 0.025 USD per hour plus 0.005 USD per hour for each of its two public
   IPv4 addresses (check the EC2, Kinesis and Elastic Load Balancing pricing pages). The ACM
-  certificate is free. An idle on-demand DynamoDB table costs only storage
+  certificate is free. The web ACL costs 5 USD a month plus 1 USD per rule (four), prorated by
+  the hour, so about 0.012 USD per hour, plus 0.60 USD per million requests. An idle on-demand DynamoDB table costs only storage
   (cents for 30 items).
   Point-in-time recovery, enabled only for `pr`, is charged per GB of table size.
 - Pay per use, cents at demo traffic: Lambda invocations and duration (within the free tier;

@@ -89,6 +89,11 @@ Parameters:
   DnsZoneName:
     Type: String
     Description: Name of that zone, for example pricing.example.com. The API is served at api.<environment>.<zone>.
+  WafRequestsPerIpPer5Minutes:
+    Type: Number
+    Default: 3000
+    MinValue: 100
+    Description: Web firewall limit per client address over any 5 minutes, all requests counted. The demo (traffic generator and UI from one address) stays below 500; a shop's backend sends everything from a few addresses, so keep it well above its peak.
 
 Conditions:
   ShouldProtectData: !Equals [!Ref ProtectData, "true"]
@@ -411,6 +416,100 @@ Resources:
       DefaultActions:
         - Type: forward
           TargetGroupArn: !Ref ApiTargetGroup
+
+  # Web firewall in front of the load balancer (ADR 0017). Checks every request before it reaches
+  # the API: a rate limit per client address, and three AWS managed rule groups (common web
+  # exploits, known bad inputs such as Log4Shell patterns, addresses on Amazon's threat
+  # intelligence list). Charged per hour while it exists: 5 USD a month for the web ACL and 1 USD
+  # per rule, prorated, plus 0.60 USD per million requests. No request logging (it costs per GB);
+  # sampled requests and CloudWatch metrics are free.
+  ApiWebAcl:
+    Type: AWS::WAFv2::WebACL
+    Properties:
+      Name: !Sub ${ProjectName}-${Environment}-api
+      Description: !Sub Rate limit per address and AWS managed rules in front of the ${Environment} API
+      Scope: REGIONAL
+      DefaultAction:
+        Allow: {}
+      VisibilityConfig:
+        CloudWatchMetricsEnabled: true
+        MetricName: !Sub ${ProjectName}-${Environment}-api
+        SampledRequestsEnabled: true
+      CustomResponseBodies:
+        too-many-requests:
+          ContentType: APPLICATION_JSON
+          Content: '{"type":"about:blank","title":"Too Many Requests","status":429,"detail":"Too many requests from this address. Retry after the number of seconds in Retry-After."}'
+      Rules:
+        # Blocks an address while it is above the limit, answering 429 like the API's own
+        # per-client limit, so clients need one retry rule for both.
+        - Name: rate-limit-per-ip
+          Priority: 0
+          Statement:
+            RateBasedStatement:
+              Limit: !Ref WafRequestsPerIpPer5Minutes
+              EvaluationWindowSec: 300
+              AggregateKeyType: IP
+          Action:
+            Block:
+              CustomResponse:
+                ResponseCode: 429
+                CustomResponseBodyKey: too-many-requests
+                ResponseHeaders:
+                  - Name: Retry-After
+                    Value: "60"
+          VisibilityConfig:
+            CloudWatchMetricsEnabled: true
+            MetricName: rate-limit-per-ip
+            SampledRequestsEnabled: true
+        - Name: aws-ip-reputation
+          Priority: 1
+          Statement:
+            ManagedRuleGroupStatement:
+              VendorName: AWS
+              Name: AWSManagedRulesAmazonIpReputationList
+          OverrideAction:
+            None: {}
+          VisibilityConfig:
+            CloudWatchMetricsEnabled: true
+            MetricName: aws-ip-reputation
+            SampledRequestsEnabled: true
+        - Name: aws-known-bad-inputs
+          Priority: 2
+          Statement:
+            ManagedRuleGroupStatement:
+              VendorName: AWS
+              Name: AWSManagedRulesKnownBadInputsRuleSet
+          OverrideAction:
+            None: {}
+          VisibilityConfig:
+            CloudWatchMetricsEnabled: true
+            MetricName: aws-known-bad-inputs
+            SampledRequestsEnabled: true
+        # The common rule set blocks request bodies over 8 KB. A batch of POST /events may hold up
+        # to 500 events (about 75 KB), so that one rule only counts; the API limits batch size and
+        # validates every event itself.
+        - Name: aws-common
+          Priority: 3
+          Statement:
+            ManagedRuleGroupStatement:
+              VendorName: AWS
+              Name: AWSManagedRulesCommonRuleSet
+              RuleActionOverrides:
+                - Name: SizeRestrictions_BODY
+                  ActionToUse:
+                    Count: {}
+          OverrideAction:
+            None: {}
+          VisibilityConfig:
+            CloudWatchMetricsEnabled: true
+            MetricName: aws-common
+            SampledRequestsEnabled: true
+
+  ApiWebAclAssociation:
+    Type: AWS::WAFv2::WebACLAssociation
+    Properties:
+      ResourceArn: !Ref ApiLoadBalancer
+      WebACLArn: !GetAtt ApiWebAcl.Arn
 
   ApiDnsRecord:
     Type: AWS::Route53::RecordSet
@@ -1934,6 +2033,32 @@ Resources:
                   ["RealtimeDynamicPricing", "MaxEventsPerProductPerMinute", "Environment", "${Environment}", {"label": "busiest product"}]
                 ],
                 "annotations": {"horizontal": [{"label": "alarm", "value": 200}]},
+                "yAxis": {"left": {"min": 0}}
+              }
+            },
+            {
+              "type": "metric", "x": 0, "y": 29, "width": 12, "height": 6,
+              "properties": {
+                "title": "Web firewall: allowed and blocked requests",
+                "region": "${AWS::Region}", "view": "timeSeries", "stat": "Sum", "period": 60,
+                "metrics": [
+                  ["AWS/WAFV2", "AllowedRequests", "WebACL", "${ProjectName}-${Environment}-api", "Region", "${AWS::Region}", "Rule", "ALL", {"label": "allowed"}],
+                  ["AWS/WAFV2", "BlockedRequests", "WebACL", "${ProjectName}-${Environment}-api", "Region", "${AWS::Region}", "Rule", "ALL", {"label": "blocked"}],
+                  ["AWS/WAFV2", "BlockedRequests", "WebACL", "${ProjectName}-${Environment}-api", "Region", "${AWS::Region}", "Rule", "rate-limit-per-ip", {"label": "blocked: rate per address"}]
+                ],
+                "yAxis": {"left": {"min": 0}}
+              }
+            },
+            {
+              "type": "metric", "x": 12, "y": 29, "width": 12, "height": 6,
+              "properties": {
+                "title": "API through the load balancer: requests and errors",
+                "region": "${AWS::Region}", "view": "timeSeries", "stat": "Sum", "period": 60,
+                "metrics": [
+                  ["AWS/ApplicationELB", "RequestCount", "LoadBalancer", "${ApiLoadBalancer.LoadBalancerFullName}", {"label": "requests"}],
+                  ["AWS/ApplicationELB", "HTTPCode_Target_4XX_Count", "LoadBalancer", "${ApiLoadBalancer.LoadBalancerFullName}", {"label": "4xx from the API (401, 403, 429, ...)"}],
+                  ["AWS/ApplicationELB", "HTTPCode_Target_5XX_Count", "LoadBalancer", "${ApiLoadBalancer.LoadBalancerFullName}", {"label": "5xx from the API"}]
+                ],
                 "yAxis": {"left": {"min": 0}}
               }
             }

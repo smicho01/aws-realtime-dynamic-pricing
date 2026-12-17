@@ -107,7 +107,12 @@ them at the right moment matters more than sending many.
 |---|---|---|
 | `202` | Every event is in the stream. Prices react within a minute. | Nothing |
 | `400` | The batch is invalid (problem detail in the body). Nothing was stored. | Fix the request, do not retry as is |
+| `429` | Too many requests: your client went over its limit, or your address over the firewall's. Nothing was stored. | Wait the seconds in `Retry-After`, then send the same batch again |
 | `503` | Some events were still rejected after the API's own retries. | Send the whole batch again with the same event ids, with backoff (for example 1 s, 2 s, 4 s) |
+
+**Limits.** Each client may send 100 requests at once and 600 a minute on average; each address
+3,000 in any 5 minutes. Batching (below) keeps a shop far under both. Every endpoint can answer
+`429`, reads too: wait `Retry-After` seconds and repeat the call.
 
 Network errors and timeouts are handled like `503`: retrying is always safe because of the event
 ids. Batch events from a backend (one request per second, or per 100 events) rather than one
@@ -161,7 +166,7 @@ system only changes `currentPrice` and never the base price.
 
 | Contract | Version | Where |
 |---|---|---|
-| HTTP API | `2.0` (2.0: bearer token required) | `info.version` in `openapi.yaml`, set in `OpenApiConfig` |
+| HTTP API | `2.1` (2.0: bearer token required; 2.1: `429` documented) | `info.version` in `openapi.yaml`, set in `OpenApiConfig` |
 | Stream events | `1` | `schemaVersion` in every event, `v1` in the schema file name |
 
 Within one major version only **additive** changes are allowed: a new optional field, a new
@@ -193,7 +198,8 @@ tell which fields it may expect.
 2. Map your product ids to the catalogue and import the products (base price, stock).
 3. Send `view`, `cart` and `order` at the moments in the table above, with a new UUID per event
    and an anonymous session id.
-4. Retry `503` and network errors with the same event ids; log and fix `400`.
+4. Retry `503` and network errors with the same event ids, `429` after its `Retry-After`; log
+   and fix `400`.
 5. Show `currentPrice`, cache it for at most 60 seconds, read it again at checkout.
 6. Generate a client from `docs/api/openapi.yaml` if you like (for example with
    `openapi-generator`), and ignore unknown fields when parsing.
