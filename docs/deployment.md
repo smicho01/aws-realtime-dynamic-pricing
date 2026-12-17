@@ -168,8 +168,18 @@ Protected environments are never seeded automatically; `./scripts/seed-products.
 you to type `pr`.
 
 The `ProtectData` parameter in `infra/environments.json` turns on deletion protection and
-point-in-time recovery for tables. It is `true` for `pr`, so destroying `pr` fails until
-it is set to `false` and deployed. That is deliberate.
+point-in-time recovery for the tables and deletion protection for the Cognito user pool. It is
+`true` for `pr`, so `destroy.sh pr` refuses to start (before it touches anything) until
+protection is turned off by a deploy. That is deliberate: removing production takes two
+separate, typed approvals.
+
+```bash
+PROTECT_DATA=false ./scripts/deploy.sh pr   # type "pr": deletion protection OFF, nothing else changes
+./scripts/destroy.sh pr                     # type "pr"
+```
+
+`PROTECT_DATA` overrides the file for one deploy only; the next plain `deploy.sh pr` turns
+protection back on.
 
 ## API on EC2
 

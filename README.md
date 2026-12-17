@@ -170,6 +170,7 @@ Details in [docs/deployment.md](docs/deployment.md).
 - [docs/security.md](docs/security.md): how the API is secured (Cognito JWT, scopes, secrets), other controls, known gaps
 - [docs/tracing/](docs/tracing/): X-Ray Trace Map snapshots, each element explained (EN, PL)
 - [docs/waf/](docs/waf/waf_en.md): web firewall and rate limits, what each rule stops and how to test it (EN, [PL](docs/waf/waf_pl.md))
+- [docs/scaling/](docs/scaling/scaling_en.md): bottlenecks in the order they are reached, how to spot them and what to change (EN, [PL](docs/scaling/scaling_pl.md))
 
 ## Origins
 

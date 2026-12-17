@@ -19,6 +19,9 @@
 # API_ALLOWED_CIDR optionally overrides the address allowed to call the API.
 # PRICING_MODE optionally overrides the pricing mode of environments.json (standard or demo);
 # the stack refuses demo for pr.
+# PROTECT_DATA optionally overrides ProtectData of environments.json (true or false). Only for
+# the last deploy before destroying a protected environment: PROTECT_DATA=false turns deletion
+# protection of its tables and user pool off, so destroy.sh can remove them.
 #
 # Usage:
 #   ./scripts/deploy.sh np
@@ -310,10 +313,23 @@ while IFS= read -r parameter; do
   if [[ -n "${PRICING_MODE:-}" && "$parameter" == PricingMode=* ]]; then
     continue
   fi
+  if [[ -n "${PROTECT_DATA:-}" && "$parameter" == ProtectData=* ]]; then
+    continue
+  fi
   MAIN_PARAMETERS+=("$parameter")
 done < <(environment_parameters)
 if [[ -n "${PRICING_MODE:-}" ]]; then
   MAIN_PARAMETERS+=("PricingMode=${PRICING_MODE}")
+fi
+if [[ -n "${PROTECT_DATA:-}" ]]; then
+  if [[ "$PROTECT_DATA" != "true" && "$PROTECT_DATA" != "false" ]]; then
+    error "PROTECT_DATA must be true or false, got '${PROTECT_DATA}'."
+    exit 1
+  fi
+  MAIN_PARAMETERS+=("ProtectData=${PROTECT_DATA}")
+  if [[ "$PROTECT_DATA" == "false" && "$PROTECTED" == "true" ]]; then
+    warn "PROTECT_DATA=false: deletion protection of ${ENVIRONMENT}'s tables and user pool goes OFF."
+  fi
 fi
 PRICING_MODE_IN_USE=$(printf '%s\n' "${MAIN_PARAMETERS[@]}" | sed -n 's/^PricingMode=//p')
 info "Pricing mode: ${PRICING_MODE_IN_USE:-standard}"

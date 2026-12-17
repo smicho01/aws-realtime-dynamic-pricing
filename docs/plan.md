@@ -664,9 +664,16 @@ Sub-steps:
   CloudFormation leaves in the zone (seen after `destroy.sh np`), `--bootstrap` removes any left
   before deleting the zone.
 - **23d `pr` once.** Deploy `pr`, show the protected flow (TLS, auth, limits, alarms),
-  destroy.
+  destroy. Built: `PROTECT_DATA=false ./scripts/deploy.sh pr` turns deletion protection off for
+  the last deploy, `destroy.sh` refuses a stack with `ProtectData=true` before touching
+  anything (it used to empty the bucket first and then fail on the tables), how-to sequence.
+  Done on 2026-12-17: `pr` deployed and seeded by hand; HTTPS, auth, firewall rules and
+  per-client limit checks passed, the security probe blocked all 17 attempts (API docs `404`),
+  10 minutes of traffic with no retries; `destroy.sh pr` refused while protected, then removed
+  everything after `PROTECT_DATA=false`.
 - **23e Fresh clone and final docs.** Follow `docs/deployment.md` from a clean clone, final
-  README, ADR review, diagram.
+  README, ADR review, diagram. Added before it: `docs/scaling/` (EN, PL), the bottlenecks,
+  their signals and the parameter and structural changes that remove them.
 - **23f Tag `v1.0`** and a GitHub release.
 
 ---

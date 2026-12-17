@@ -60,7 +60,7 @@ for _ in $(seq 1 300); do
 done
 curl -s --parallel --parallel-max 20 --config "$BURST_CONFIG" -w '%{http_code}\n' \
   > "$WORK_DIR/codes.txt" || true
-sort "$WORK_DIR/codes.txt" | uniq -c | sed 's/^ */        /; s/ / x status /'
+sort "$WORK_DIR/codes.txt" | uniq -c | awk '{printf "        %s x status %s\n", $1, $2}'
 ok_count=$(grep -c '^200$' "$WORK_DIR/codes.txt" || true)
 limited_count=$(grep -c '^429$' "$WORK_DIR/codes.txt" || true)
 if (( ok_count >= 100 )); then pass "${ok_count} calls got in"; else fail "only ${ok_count} calls got in"; fi
@@ -83,7 +83,7 @@ if [[ "$WAF_TEST" == "waf" ]]; then
     printf 'url = "%s/actuator/health"\noutput = "/dev/null"\n' "$API_URL" >> "$HEALTH_CONFIG"
   done
   curl -s --parallel --parallel-max 50 --config "$HEALTH_CONFIG" -w '%{http_code}\n' \
-    | sort | uniq -c | sed 's/^ */        /; s/ / x status /' || true
+    | sort | uniq -c | awk '{printf "        %s x status %s\n", $1, $2}' || true
   blocked=""
   for attempt in $(seq 1 24); do
     headers=$(curl -s -o /dev/null -D - "${API_URL}/actuator/health" || true)

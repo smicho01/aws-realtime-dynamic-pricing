@@ -169,17 +169,26 @@ which says what it means, how to confirm it and what to do.
 
 ## Deploy production once
 
-`pr` uses the real pricing rules, protected tables and no demo seed. It is deployed only to
-show the protected flow and destroyed afterwards.
+`pr` uses the real pricing rules (10-minute cooldown, 5 % steps), protected tables and user
+pool, no Swagger UI and no demo seed. It is deployed only to show the protected flow and
+destroyed afterwards. While it runs it costs about the same per hour as `np`, plus its own 9
+alarms (beyond the 10 free ones, a few cents for an afternoon).
 
 ```bash
-./scripts/deploy.sh pr          # type "pr" to approve
-./scripts/check-tls.sh pr
-./scripts/check-auth.sh pr
-./scripts/destroy.sh pr         # type "pr" to approve
+./scripts/deploy.sh pr                      # type "pr" to approve
+./scripts/seed-products.sh pr               # catalogue, type "pr" (never automatic in pr)
+./scripts/check-tls.sh pr                   # HTTPS, certificate, web firewall
+./scripts/check-auth.sh pr                  # tokens and API authentication
+./scripts/check-rate-limits.sh pr           # firewall rules and per-client limit
+./scripts/probe-api.sh pr security          # the 17 attacks of the security probe, all blocked
+./scripts/generate-traffic.sh pr --duration 15
+PROTECT_DATA=false ./scripts/deploy.sh pr   # type "pr": deletion protection off
+./scripts/destroy.sh pr                     # type "pr"
 ```
 
-Details: [deployment.md, Environments](deployment.md#environments).
+`destroy.sh pr` refuses to start while protection is on, so the extra deploy is required.
+Details: [deployment.md, Environments](deployment.md#environments) and
+[Seed the product catalogue](deployment.md#seed-the-product-catalogue).
 
 ## Remove everything
 

@@ -77,6 +77,18 @@ if [[ "$(stack_status "$STACK")" == "DOES_NOT_EXIST" ]]; then
   exit 0
 fi
 
+if [[ "$DESTROY_BOOTSTRAP" != "true" ]]; then
+  PROTECT_DATA_IN_STACK=$(aws cloudformation describe-stacks --stack-name "$STACK" --region "$REGION" \
+    --query "Stacks[0].Parameters[?ParameterKey=='ProtectData'].ParameterValue | [0]" --output text)
+  if [[ "$PROTECT_DATA_IN_STACK" == "true" ]]; then
+    error "Stack ${STACK} has deletion protection on (ProtectData=true): its tables and user pool"
+    error "cannot be deleted. Nothing was changed. To remove it on purpose, turn protection off first:"
+    error "  PROTECT_DATA=false ./scripts/deploy.sh ${ENVIRONMENT}"
+    error "  ./scripts/destroy.sh ${ENVIRONMENT}"
+    exit 1
+  fi
+fi
+
 BUCKET=$(stack_output "$STACK" "$BUCKET_OUTPUT")
 
 # ACM DNS validation records (CNAME _<token>.<name> -> *.acm-validations.aws.). CloudFormation
